@@ -17,16 +17,24 @@ type S3Client struct {
 	bucket	string
 }
 
-func NewS3Client(ctx context.Context, bucket string) (*S3Client, error) {
-	cfg, err := config.LoadDefaultConfig(ctx)
-	if err != nil {
-		return nil, err
-	}
+func NewS3Client(ctx context.Context, bucket, endpoint string) (*S3Client, error) {
+    cfg, err := config.LoadDefaultConfig(ctx)
+    if err != nil {
+        return nil, err
+    }
 
-	return &S3Client{
-		client: s3.NewFromConfig(cfg),
-		bucket: bucket,
-	}, nil
+    clientOpts := []func(*s3.Options){}
+    if endpoint != "" {
+        clientOpts = append(clientOpts, func(o *s3.Options) {
+            o.BaseEndpoint = aws.String(endpoint)
+            o.UsePathStyle = true
+        })
+    }
+
+    return &S3Client{
+        client: s3.NewFromConfig(cfg, clientOpts...),
+        bucket: bucket,
+    }, nil
 }
  
 // Fetch objects whose keys start with prefix
