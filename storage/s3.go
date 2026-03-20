@@ -18,7 +18,7 @@ type S3Client struct {
 	bucket	string
 }
 
-// NewS3Client creates a new S3Client connected to the given bucket.
+// NewS3Client creates a new S3Client connected to the given bucket
 // endpoint: endpoint is optional, used for minio
 func NewS3Client(ctx context.Context, bucket, endpoint string) (*S3Client, error) {
     cfg, err := config.LoadDefaultConfig(ctx)
