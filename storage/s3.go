@@ -6,7 +6,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 )
- 
+
+// An object in s3 storage
 type S3Object struct {
 	Key	string
 	Size	int64
@@ -17,12 +18,14 @@ type S3Client struct {
 	bucket	string
 }
 
+// NewS3Client creates a new S3Client connected to the given bucket.
+// endpoint: endpoint is optional, used for minio
 func NewS3Client(ctx context.Context, bucket, endpoint string) (*S3Client, error) {
     cfg, err := config.LoadDefaultConfig(ctx)
     if err != nil {
         return nil, err
     }
-
+	// Pass a non-empty endpoint to use MinIO
     clientOpts := []func(*s3.Options){}
     if endpoint != "" {
         clientOpts = append(clientOpts, func(o *s3.Options) {
@@ -37,7 +40,7 @@ func NewS3Client(ctx context.Context, bucket, endpoint string) (*S3Client, error
     }, nil
 }
  
-// Fetch objects whose keys start with prefix
+// ListObjects returns a list of S3Objects whose keys start with prefix
 func (c *S3Client) ListObjects(ctx context.Context, prefix string) ([]S3Object, error) {
 	var results []S3Object
  
@@ -78,7 +81,8 @@ func (c *S3Client) HeadObject(ctx context.Context, key string) (*S3Object, error
 		Size:    aws.ToInt64(out.ContentLength),
 	}, nil
 }
- 
+
+// Get bucket from an S3 client
 func (c *S3Client) Bucket() string {
 	return c.bucket
 }
