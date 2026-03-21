@@ -175,4 +175,11 @@ func TestListFiles_dot(t *testing.T) {
 			return
 		}
 	}
+	nodeFile, err := tree.GetFile("a/b/test.txt")
+	if err != nil {
+		t.Fatalf("GetFile(a/b/test.txt): %v", err)
+	}
+	if nodeFile.Parent.Inode != nodeB.Inode {
+		t.Errorf("expected file's parent inode to be %d (a/b), got %d", nodeB.Inode, nodeFile.Parent.Inode)
+	}
 }
