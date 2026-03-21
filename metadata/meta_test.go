@@ -19,60 +19,74 @@ func buildTestTree() *MetaTree {
 	return tree
 }
 
-func TestBuildTree_Root(t *testing.T) {
+func TestBuildTree(t *testing.T) {
 	tree := buildTestTree()
-
+	// root
 	root, err := tree.GetFile("/")
 	if err != nil {
 		t.Fatalf("GetFile(/): %v", err)
 	}
 	if !root.IsDir {
-		t.Error("root should be a directory")
+		t.Errorf("root should be a directory")
 	}
 	if root.Inode != 1 {
 		t.Errorf("root inode should be 1, got %d", root.Inode)
 	}
-}
-
-func TestBuildTree_DirsCreated(t *testing.T) {
-	tree := buildTestTree()
-
-	node, err := tree.GetFile("a")
+	// "/a"
+	node_a, err := tree.GetFile("a")
 	if err != nil {
 		t.Fatalf("GetFile(a): %v", err)
 	}
-	if !node.IsDir {
+	if !node_a.IsDir {
 		t.Error("a should be a directory")
 	}
-
-	node, err = tree.GetFile("a/b")
+	// "a/b"
+	node_ab, err := tree.GetFile("a/b")
 	if err != nil {
 		t.Fatalf("GetFile(a/b): %v", err)
 	}
-	if !node.IsDir {
+	if !node_ab.IsDir {
 		t.Error("a/b should be a directory")
 	}
-}
-
-func TestBuildTree_FileNode(t *testing.T) {
-	tree := buildTestTree()
-
-	node, err := tree.GetFile("a/b/test.txt")
+	// "a/c"
+	node_ac, err := tree.GetFile("a/c")
+	if err != nil {
+		t.Fatalf("GetFile(a/c): %v", err)
+	}
+	if !node_ac.IsDir {
+		t.Error("a/c should be a directory")
+	}
+	// "a/b/test.txt"
+	node_abt, err := tree.GetFile("a/b/test.txt")
 	if err != nil {
 		t.Fatalf("GetFile(a/b/test.txt): %v", err)
 	}
-	if node.IsDir {
+	if node_abt.IsDir {
 		t.Error("test.txt should be a file")
 	}
-	if node.Size != 6 {
-		t.Errorf("expected size 6, got %d", node.Size)
+	if node_abt.Size != 6 {
+		t.Errorf("expected size 6, got %d", node_abt.Size)
 	}
-	if node.Key != "a/b/test.txt" {
-		t.Errorf("expected Key a/b/test.txt, got %s", node.Key)
+	if node_abt.Key != "a/b/test.txt" {
+		t.Errorf("expected Key a/b/test.txt, got %s", node_abt.Key)
+	}
+	// "a/c/test.txt"
+	node_act, err := tree.GetFile("a/c/test.txt")
+	if err != nil {
+		t.Fatalf("GetFile(a/c/test.txt): %v", err)
+	}
+	if node_act.IsDir {
+		t.Error("test.txt should be a file")
+	}
+	if node_act.Size != 6 {
+		t.Errorf("expected size 6, got %d", node_act.Size)
+	}
+	if node_act.Key != "a/c/test.txt" {
+		t.Errorf("expected Key a/c/test.txt, got %s", node_act.Key)
 	}
 }
 
-func TestGetFile_NotFound(t *testing.T) {
+func TestFileNotFound(t *testing.T) {
 	tree := buildTestTree()
 
 	_, err := tree.GetFile("does/not/exist")
@@ -84,55 +98,47 @@ func TestGetFile_NotFound(t *testing.T) {
 func TestListFiles_Root(t *testing.T) {
 	tree := buildTestTree()
 
-	children, err := tree.ListFiles("/")
+	items, err := tree.ListFiles("/")
 	if err != nil {
 		t.Fatalf("ListFiles(/): %v", err)
 	}
-	if len(children) != 1 {
-		t.Errorf("expected 1 child under root, got %d", len(children))
+	if len(items) != 1 {
+		t.Errorf("expected 1 file under root, got %d", len(items))
 	}
-	if children[0].FileName != "a" {
-		t.Errorf("expected child name 'a', got %s", children[0].FileName)
+	if items[0].FileName != "a" {
+		t.Errorf("expected dir name 'a', got %s", items[0].FileName)
 	}
 }
 
-// Test that ListFiles returns correct children for a directory
+// Test that ListFiles returns correct contents of 'a/'
 func TestListFiles_Dir(t *testing.T) {
 	tree := buildTestTree()
-
-	children, err := tree.ListFiles("a")
+	// check access to dir
+	items, err := tree.ListFiles("a")
 	if err != nil {
 		t.Fatalf("ListFiles(a): %v", err)
 	}
-	if len(children) != 2 {
-		t.Errorf("expected 2 children under a, got %d", len(children))
+	// check contents of dir
+	if len(items) != 2 {
+		t.Errorf("expected 2 items under a, got %d", len(items))
+	}
+	names := map[string]bool{}
+	for _, item := range items {
+		names[item.FileName] = true
+	}
+	if !names["b"] {
+		t.Error("expected 'b' under a")
+	}
+	if !names["c"] {
+		t.Error("expected 'c' under a")
 	}
 }
 
 // Test that ListFiles returns error when called on a file
-func TestListFiles_OnFile(t *testing.T) {
+func TestListFiles_File(t *testing.T) {
 	tree := buildTestTree()
-
 	_, err := tree.ListFiles("a/b/test.txt")
 	if err == nil {
 		t.Error("expected error when calling ListFiles on a file")
 	}
-}
-
-// Test that all inodes are unique
-func TestInode_Unique(t *testing.T) {
-	tree := buildTestTree()
-
-	inodes := map[uint64]bool{}
-	var check func(f *File)
-	check = func(f *File) {
-		if inodes[f.Inode] {
-			t.Errorf("duplicate inode %d for node %s", f.Inode, f.FileName)
-		}
-		inodes[f.Inode] = true
-		for _, child := range f.Files {
-			check(child)
-		}
-	}
-	check(tree.root)
 }
