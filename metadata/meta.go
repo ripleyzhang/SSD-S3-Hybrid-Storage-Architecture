@@ -23,8 +23,10 @@ type MetaTree struct {
 }
 
 func NewMetaTree() *MetaTree {
+	root := newDirectory(1, "")
+	root.Parent := root
 	return &MetaTree{
-		root:      newDirectory(1, ""),
+		root:      root,
 		nextInode: 2, // inode 1 is reserved for root
 	}
 }
@@ -53,6 +55,7 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 			next_dir, exists := cur_dir.Files[dir]
 			if !exists {
 				next_dir = newDirectory(tree.newInode(), dir)
+				next_dir.Parent = cur_dir
 				cur_dir.Files[dir] = next_dir
 			}
 			cur_dir = next_dir
@@ -115,5 +118,7 @@ func (tree *MetaTree) ListFiles(path string) ([]*File, error) {
 	for _, f := range target.Files {
 		ans = append(ans, f)
 	}
+	ans = append(ans, &File{FileName: ".", IsDir: true, Inode: target.Inode})
+	ans = append(ans, &File{FileName: "..", IsDir: true, Inode: target.Parent.Inode})
 	return ans, nil
 }
