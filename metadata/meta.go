@@ -24,7 +24,7 @@ type MetaTree struct {
 
 func NewMetaTree() *MetaTree {
 	root := newDirectory(1, "")
-	root.Parent := root
+	root.Parent = root
 	return &MetaTree{
 		root:      root,
 		nextInode: 2, // inode 1 is reserved for root

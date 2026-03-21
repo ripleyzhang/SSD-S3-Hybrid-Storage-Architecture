@@ -102,8 +102,8 @@ func TestListFiles_Root(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListFiles(/): %v", err)
 	}
-	if len(items) != 1 {
-		t.Errorf("expected 1 file under root, got %d", len(items))
+	if len(items) != 3 {
+		t.Errorf("expected 3 file under root, got %d", len(items))
 	}
 	if items[0].FileName != "a" {
 		t.Errorf("expected dir name 'a', got %s", items[0].FileName)
@@ -119,8 +119,8 @@ func TestListFiles_Dir(t *testing.T) {
 		t.Fatalf("ListFiles(a): %v", err)
 	}
 	// check contents of dir
-	if len(items) != 2 {
-		t.Errorf("expected 2 items under a, got %d", len(items))
+	if len(items) != 4 {
+		t.Errorf("expected 4 items under a, got %d", len(items))
 	}
 	names := map[string]bool{}
 	for _, item := range items {
@@ -140,5 +140,39 @@ func TestListFiles_File(t *testing.T) {
 	_, err := tree.ListFiles("a/b/test.txt")
 	if err == nil {
 		t.Error("expected error when calling ListFiles on a file")
+	}
+}
+
+func TestListFiles_dot(t *testing.T) {
+	tree := buildTestTree()
+	nodeA, err := tree.GetFile("a")
+	nodeB, err := tree.GetFile("a/b")
+	items, err := tree.ListFiles("a/b")
+	if err != nil {
+		t.Fatalf("ListFiles(a/b): %v", err)
+	}
+	names := map[string]bool{}
+	for _, item := range items {
+		names[item.FileName] = true
+	}
+	if !names["."] {
+		t.Error("expected '.' in ListFiles result")
+	}
+	if !names[".."] {
+		t.Error("expected '..' in ListFiles result")
+	}
+	for _, item := range items {
+		if item.FileName == "." {
+			if item.Inode != nodeB.Inode {
+				t.Errorf("expected .. inode %d (a's inode), got %d", nodeB.Inode, item.Inode)
+			}
+			return
+		}
+		if item.FileName == ".." {
+			if item.Inode != nodeA.Inode {
+				t.Errorf("expected .. inode %d (a's inode), got %d", nodeA.Inode, item.Inode)
+			}
+			return
+		}
 	}
 }
