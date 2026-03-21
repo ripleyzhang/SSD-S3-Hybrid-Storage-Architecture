@@ -1,0 +1,88 @@
+package storage
+ 
+import (
+	"context"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+)
+
+// An object in s3 storage
+type S3Object struct {
+	Key	string
+	Size	int64
+}
+
+type S3Client struct {
+	client	*s3.Client
+	bucket	string
+}
+
+// NewS3Client creates a new S3Client connected to the given bucket
+// endpoint: endpoint is optional, used for minio
+func NewS3Client(ctx context.Context, bucket, endpoint string) (*S3Client, error) {
+    cfg, err := config.LoadDefaultConfig(ctx)
+    if err != nil {
+        return nil, err
+    }
+	// Pass a non-empty endpoint to use MinIO
+    clientOpts := []func(*s3.Options){}
+    if endpoint != "" {
+        clientOpts = append(clientOpts, func(o *s3.Options) {
+            o.BaseEndpoint = aws.String(endpoint)
+            o.UsePathStyle = true
+        })
+    }
+
+    return &S3Client{
+        client: s3.NewFromConfig(cfg, clientOpts...),
+        bucket: bucket,
+    }, nil
+}
+ 
+// ListObjects returns a list of S3Objects whose keys start with prefix
+func (c *S3Client) ListObjects(ctx context.Context, prefix string) ([]S3Object, error) {
+	var results []S3Object
+ 
+	paginator := s3.NewListObjectsV2Paginator(c.client, &s3.ListObjectsV2Input{
+		Bucket: aws.String(c.bucket),
+		Prefix: aws.String(prefix),
+	})
+ 
+	for paginator.HasMorePages() {
+		page, err := paginator.NextPage(ctx)
+		if err != nil {
+			return nil, err
+		}
+ 
+		for _, obj := range page.Contents {
+			results = append(results, S3Object{
+				Key:     aws.ToString(obj.Key),
+				Size:    aws.ToInt64(obj.Size),
+			})
+		}
+	}
+ 
+	return results, nil
+}
+
+// Fetch metadata of a single object.
+func (c *S3Client) HeadObject(ctx context.Context, key string) (*S3Object, error) {
+	out, err := c.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: aws.String(c.bucket),
+		Key:    aws.String(key),
+	})
+	if err != nil {
+		return nil, err
+	}
+ 
+	return &S3Object{
+		Key:     key,
+		Size:    aws.ToInt64(out.ContentLength),
+	}, nil
+}
+
+// Get bucket from an S3 client
+func (c *S3Client) Bucket() string {
+	return c.bucket
+}
