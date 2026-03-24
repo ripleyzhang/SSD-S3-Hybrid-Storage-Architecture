@@ -1,49 +1,121 @@
 package fuse
 
 import (
-	"sync"
+	"context"
 	"syscall"
-	"time"
 
+	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
-	"github.com/juicedata/go-fuse/v2/fuse"
+
 	"gitlab.oit.duke.edu/cy240/ece566-project/metadata"
+	"gitlab.oit.duke.edu/cy240/ece566-project/storage"
 )
 
-type fileSystem struct {
-	fuse.RawFileSystem
-	tree  *metadata.MetaTree
-	nodes map[uint64]*metadata.File
-	mu    sync.RWMutex
+// S3Node is a file(directory) represented in FUSE.
+type S3Node struct {
+	fs.Inode
+	file *metadata.Entry // pointer to our metadata node
 }
 
-func (fs *fileSystem) GetAttr(cancel <-chan struct{}, in *fuse.GetAttrIn, out *fuse.AttrOut) fuse.Status {
-	file, err := fs.meta.GetFileByInode(in.NodeId)
+// S3Root is the root node of the filesystem.
+// It holds references to the S3 client and metadata tree.
+type S3Root struct {
+	fs.Inode
+	client *storage.S3Client
+	tree   *metadata.MetaTree
+}
+
+// Build metadata tree and map into FUSE inode tree.
+// OnAdd is called when this InodeEmbedder is initialized.
+func (root *S3Root) OnAdd(ctx context.Context) {
+	// fetch all objects from S3
+	objects, err := root.client.ListObjects(ctx, "")
 	if err != nil {
-		return fuse.Status(syscall.ENOENT)
+		return
 	}
+	root.tree.BuildTree(objects)
+	rootFile, _ := root.tree.GetFile("/")
+	BuildFuseTree(ctx, &root.Inode, rootFile)
+}
 
-	out.Attr.Ino = file.Inode
-	out.Attr.Size = uint64(file.Size)
+// A helper: recursively adds all children of a metadata node to the FUSE inode tree.
+func BuildFuseTree(ctx context.Context, inode *fs.Inode, dir *metadata.Entry) {
+	for name, entry := range dir.Entries {
+		if name == "." || name == ".." {
+			continue
+		}
+		node := &S3Node{file: entry}
+		var attr fs.StableAttr
+		if entry.IsDir {
+			attr = fs.StableAttr{
+				Mode: syscall.S_IFDIR,
+				Ino:  entry.Inode,
+			}
+		} else {
+			attr = fs.StableAttr{
+				Mode: syscall.S_IFREG,
+				Ino:  entry.Inode,
+			}
+		}
+		ch := inode.NewPersistentInode(ctx, node, attr)
+		inode.AddChild(name, ch, true)
+		if entry.IsDir {
+			BuildFuseTree(ctx, ch, entry)
+		}
+	}
+}
 
-	if file.IsDir {
-		out.Attr.Mode = syscall.S_IFDIR | 0755
+// Getattr returns the attributes of a file or directory.
+func (n *S3Node) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	// for now, return mode, size and inode
+	if n.file.IsDir {
+		out.Mode = syscall.S_IFDIR | 0755
 	} else {
-		out.Attr.Mode = syscall.S_IFREG | 0644
+		out.Mode = syscall.S_IFREG | 0444
+		out.Size = uint64(n.file.Size)
 	}
-
-	out.SetTimeout(time.Second)
-	return fuse.OK
+	out.Ino = n.file.Inode
+	return 0
 }
 
-func (fs *fileSystem) Open(cancel <-chan struct{}, in *fuse.OpenIn, out *fuse.OpenOut) fuse.Status {
-	return fuse.OK
+// Readdir returns contents in a directory.
+func (n *S3Node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
+	entries := []fuse.DirEntry{}
+	// . and ..
+	entries = append(entries, fuse.DirEntry{
+		Name: ".",
+		Mode: syscall.S_IFDIR,
+		Ino:  n.file.Inode,
+	})
+	entries = append(entries, fuse.DirEntry{
+		Name: "..",
+		Mode: syscall.S_IFDIR,
+		Ino:  n.file.Parent.Inode,
+	})
+	// all other files
+	for name, entry := range n.file.Entries {
+		var mode uint32
+		if entry.IsDir {
+			mode = syscall.S_IFDIR
+		} else {
+			mode = syscall.S_IFREG
+		}
+		entries = append(entries, fuse.DirEntry{
+			Name: name,
+			Mode: mode,
+			Ino:  entry.Inode,
+		})
+	}
+	return fs.NewListDirStream(entries), 0
 }
 
-func (fs *fileSystem) Read(cancel <-chan struct{}, in *fuse.ReadIn, out *fuse.ReadOut) fuse.Status {
-	return fuse.OK
+func (n *S3Node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
+	// TODO: implement fuse open
+	return nil, fuse.FOPEN_KEEP_CACHE, 0
 }
 
-func (fs *fileSystem) Readdir(cancel <-chan struct{}, in *fuse.ReaddirIn, out *fuse.ReaddirOut) fuse.Status {
-	return fuse.OK
+func (n *S3Node) Read(ctx context.Context, fh fs.FileHandle, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
+	// TODO: implement fuse read
+	// For now return empty content
+	return fuse.ReadResultData([]byte{}), 0
 }
