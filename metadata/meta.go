@@ -10,15 +10,15 @@ import (
 
 // MetaOpr is the interface that the fuse layer depends on.
 type MetaOpr interface {
-	GetFile(path string) (*File, error)
-	ListFiles(path string) ([]*File, error)
+	GetFile(path string) (*Entry, error)
+	ListFiles(path string) ([]*Entry, error)
 }
 
 // MetaTree holds the entire filesystem tree in memory.
 // It is built once at mount time from S3 object listings.
 type MetaTree struct {
 	mutex     sync.RWMutex
-	root      *File
+	root      *Entry
 	nextInode uint64
 }
 
@@ -52,10 +52,10 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 			if dir == "" {
 				continue
 			}
-			next_dir, exists := cur_dir.Files[dir]
+			next_dir, exists := cur_dir.Entries[dir]
 			if !exists {
 				next_dir = newDirectory(tree.newInode(), dir, cur_dir)
-				cur_dir.Files[dir] = next_dir
+				cur_dir.Entries[dir] = next_dir
 			}
 			cur_dir = next_dir
 		}
@@ -64,7 +64,7 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 		if fileName == "" {
 			continue
 		}
-		cur_dir.Files[fileName] = newFile(
+		cur_dir.Entries[fileName] = newFile(
 			tree.newInode(),
 			fileName,
 			obj.Key,
@@ -77,7 +77,7 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 // Lookup a specific file with the given path.
 // "" or "/" for the root directory.
 // Returns an error if the path does not exist.
-func (tree *MetaTree) GetFile(path string) (*File, error) {
+func (tree *MetaTree) GetFile(path string) (*Entry, error) {
 	tree.mutex.RLock()
 	defer tree.mutex.RUnlock()
 
@@ -91,7 +91,7 @@ func (tree *MetaTree) GetFile(path string) (*File, error) {
 		if dir == "" {
 			continue
 		}
-		next_dir, exists := cur_dir.Files[dir]
+		next_dir, exists := cur_dir.Entries[dir]
 		if !exists {
 			return nil, fmt.Errorf("path does not exist: %s", path)
 		}
@@ -102,7 +102,7 @@ func (tree *MetaTree) GetFile(path string) (*File, error) {
 
 // List all files in the given directory.
 // Returns an error if the path does not exist.
-func (tree *MetaTree) ListFiles(path string) ([]*File, error) {
+func (tree *MetaTree) ListFiles(path string) ([]*Entry, error) {
 	target, err := tree.GetFile(path)
 	if err != nil {
 		return nil, err
@@ -114,11 +114,11 @@ func (tree *MetaTree) ListFiles(path string) ([]*File, error) {
 	tree.mutex.RLock()
 	defer tree.mutex.RUnlock()
 
-	ans := make([]*File, 0, len(target.Files))
-	for _, f := range target.Files {
+	ans := make([]*Entry, 0, len(target.Entries))
+	for _, f := range target.Entries {
 		ans = append(ans, f)
 	}
-	ans = append(ans, &File{FileName: ".", IsDir: true, Inode: target.Inode})
-	ans = append(ans, &File{FileName: "..", IsDir: true, Inode: target.Parent.Inode})
+	ans = append(ans, &Entry{FileName: ".", IsDir: true, Inode: target.Inode})
+	ans = append(ans, &Entry{FileName: "..", IsDir: true, Inode: target.Parent.Inode})
 	return ans, nil
 }
