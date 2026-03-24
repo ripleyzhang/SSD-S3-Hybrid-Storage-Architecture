@@ -18,7 +18,7 @@ func Mount(mountpoint string, client *storage.S3Client, tree *metadata.MetaTree)
 	}
 	server, err := fs.Mount(mountpoint, root, &fs.Options{
 		MountOptions: fuse.MountOptions{
-			Debug:      false, // enable for debugging
+			Debug:      true, // enable for debugging
 			FsName:     "myfilesys",
 			Name:       "myfilesys",
 			AllowOther: false,
