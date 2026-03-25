@@ -216,6 +216,7 @@ func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uin
 }
 
 // Create func of S3Root
+// TODO: sync into s3
 func (r *S3Root) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	path := "/" + name
 	newKey := name
