@@ -9,18 +9,19 @@ import (
 // A helper: split the an absolute path into its parent and the file name
 // Returns the parent and the file name
 func splitPath(path string) (string, string, error) {
-	path = strings.TrimSpace(path)
+	path = strings.TrimSpace(path) // trim space
 	if path == "" || path == "/" {
 		return "", "", fmt.Errorf("invalid path: %s", path)
 	}
 
-	clean := strings.Trim(path, "/")
+	clean := strings.Trim(path, "/") // trim fore and end '/'
 	parts := strings.Split(clean, "/")
-	name := parts[len(parts)-1]
+	name := parts[len(parts)-1] // cur node name
 	if name == "" {
 		return "", "", fmt.Errorf("invalid path: %s", path)
 	}
 
+	// check if it is at root dir
 	if len(parts) == 1 {
 		return "/", name, nil
 	}
@@ -69,7 +70,7 @@ func (tree *MetaTree) InsertDir(path string) (*Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !parent.IsDir {
+	if !parent.IsDir { // check parent is a dir
 		return nil, fmt.Errorf("parent is not a directory: %s", parentPath)
 	}
 	if _, exists := parent.Entries[name]; exists {
@@ -116,7 +117,7 @@ func (tree *MetaTree) Delete(path string) error {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
 
-	if path == "" || path == "/" {
+	if path == "" || path == "/" { // cannot delete root
 		return fmt.Errorf("cannot delete root")
 	}
 
