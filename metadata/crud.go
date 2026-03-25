@@ -29,7 +29,7 @@ func splitPath(path string) (string, string, error) {
 
 // Get a single file or a directory of the given path
 // Mutex not implemented
-func (tree *MetaTree) lookupUnlocked(path string) (*File, error) {
+func (tree *MetaTree) lookupUnlocked(path string) (*Entry, error) {
 	if path == "" || path == "/" {
 		return tree.root, nil
 	}
@@ -40,7 +40,7 @@ func (tree *MetaTree) lookupUnlocked(path string) (*File, error) {
 		if p == "" {
 			continue
 		}
-		next, ok := cur.Files[p]
+		next, ok := cur.Entries[p]
 		if !ok {
 			return nil, fmt.Errorf("path does not exist: %s", path)
 		}
@@ -50,13 +50,13 @@ func (tree *MetaTree) lookupUnlocked(path string) (*File, error) {
 }
 
 // Lookup(path)
-func (tree *MetaTree) Lookup(path string) (*File, error) {
+func (tree *MetaTree) Lookup(path string) (*Entry, error) {
 	return tree.GetFile(path)
 }
 
 // Make a directory in the metadata tree
 // Throws an error when path already exists or trying to mkdir under a file
-func (tree *MetaTree) InsertDir(path string) (*File, error) {
+func (tree *MetaTree) InsertDir(path string) (*Entry, error) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
 
@@ -72,12 +72,12 @@ func (tree *MetaTree) InsertDir(path string) (*File, error) {
 	if !parent.IsDir {
 		return nil, fmt.Errorf("parent is not a directory: %s", parentPath)
 	}
-	if _, exists := parent.Files[name]; exists {
+	if _, exists := parent.Entries[name]; exists {
 		return nil, fmt.Errorf("path already exists: %s", path)
 	}
 
 	node := newDirectory(tree.newInode(), name, parent)
-	parent.Files[name] = node
+	parent.Entries[name] = node
 	return node, nil
 }
 
@@ -85,7 +85,7 @@ func (tree *MetaTree) InsertDir(path string) (*File, error) {
 // path : where to insert into metadata tree
 // key: where to add to the bucket
 // Throws an error when path already exists or trying to mkfile under a file
-func (tree *MetaTree) InsertFile(path string, key string, size int64) (*File, error) {
+func (tree *MetaTree) InsertFile(path string, key string, size int64) (*Entry, error) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
 
@@ -101,12 +101,12 @@ func (tree *MetaTree) InsertFile(path string, key string, size int64) (*File, er
 	if !parent.IsDir {
 		return nil, fmt.Errorf("parent is not a directory: %s", parentPath)
 	}
-	if _, exists := parent.Files[name]; exists {
+	if _, exists := parent.Entries[name]; exists {
 		return nil, fmt.Errorf("path already exists: %s", path)
 	}
 
 	node := newFile(tree.newInode(), name, key, size, parent)
-	parent.Files[name] = node
+	parent.Entries[name] = node
 	return node, nil
 }
 
@@ -125,7 +125,7 @@ func (tree *MetaTree) Delete(path string) error {
 		return err
 	}
 
-	if node.IsDir && len(node.Files) > 0 {
+	if node.IsDir && len(node.Entries) > 0 {
 		return fmt.Errorf("directory not empty: %s", path)
 	}
 
@@ -134,13 +134,13 @@ func (tree *MetaTree) Delete(path string) error {
 		return fmt.Errorf("node has no parent: %s", path)
 	}
 
-	delete(parent.Files, node.FileName)
+	delete(parent.Entries, node.FileName)
 	return nil
 }
 
 // Update attributes of the given file
 // Returns the most-update file node
-func (tree *MetaTree) Update(path string, attrs UpdateAttrs) (*File, error) {
+func (tree *MetaTree) Update(path string, attrs UpdateAttrs) (*Entry, error) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
 
