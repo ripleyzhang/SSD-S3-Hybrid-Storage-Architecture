@@ -2,16 +2,14 @@ package metadata
 
 import (
 	"testing"
-
-	"gitlab.oit.duke.edu/cy240/ece566-project/storage"
 )
 
 func TestSplitPath(t *testing.T) {
 	tests := []struct {
-		path string
+		path       string
 		wantParent string
-		wantName string
-		wantErr bool
+		wantName   string
+		wantErr    bool
 	}{
 		{"/a/b/c.txt", "/a/b", "c.txt", false},
 		{"a/b/c.txt", "/a/b", "c.txt", false},
