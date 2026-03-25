@@ -139,9 +139,6 @@ func (n *S3Node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32,
 	if n.file.IsDir {
 		return nil, 0, syscall.EISDIR
 	}
-	// if flags&syscall.O_ACCMODE != syscall.O_RDONLY {
-	//	 return nil, 0, syscall.EROFS
-	// }
 	return nil, fuse.FOPEN_KEEP_CACHE, 0
 }
 
