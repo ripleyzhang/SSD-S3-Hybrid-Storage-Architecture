@@ -22,6 +22,12 @@ type MetaTree struct {
 	nextInode uint64
 }
 
+// UpdateAttrs hold the attributes to be changed of a file node
+type UpdateAttrs struct {
+	Size *int64
+	Key  *string
+}
+
 func NewMetaTree() *MetaTree {
 	root := newDirectory(1, "", nil)
 	root.Parent = root
