@@ -3,6 +3,7 @@ package fuse
 import (
 	"context"
 	"syscall"
+	"time"
 
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
@@ -75,6 +76,10 @@ func (n *S3Node) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.AttrOut
 		out.Size = uint64(n.file.Size)
 	}
 	out.Ino = n.file.Inode
+	t := uint64(time.Now().Unix())
+	out.Attr.Atime = t
+	out.Attr.Mtime = t
+	out.Attr.Ctime = t
 	return 0
 }
 
@@ -139,4 +144,31 @@ func (n *S3Node) Read(ctx context.Context, fh fs.FileHandle, dest []byte, off in
 		return nil, syscall.EIO
 	}
 	return fuse.ReadResultData(data), 0
+}
+
+// Lookup specific file from the metadata tree
+// Returns an Inode Embedder of the file to look up
+func (n *S3Node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	if !n.file.IsDir {
+		return nil, syscall.ENOTDIR
+	}
+	entry, exists := n.file.Entries[name]
+	if !exists {
+		return nil, syscall.ENOENT
+	}
+	out.Ino = entry.Inode
+	out.Size = uint64(entry.Size)
+	importTime := uint64(time.Now().Unix())
+	out.Atime, out.Mtime, out.Ctime = importTime, importTime, importTime
+	if entry.IsDir {
+		out.Mode = syscall.S_IFDIR | 0755
+	} else {
+		out.Mode = syscall.S_IFREG | 0444
+	}
+	newNode := &S3Node{file: entry}
+	stable := fs.StableAttr{
+		Ino:  entry.Inode,
+		Mode: out.Mode,
+	}
+	return n.NewInode(ctx, newNode, stable), 0
 }
