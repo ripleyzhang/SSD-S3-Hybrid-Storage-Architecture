@@ -34,6 +34,7 @@ func (root *S3Root) OnAdd(ctx context.Context) {
 	// fetch all objects from S3
 	objects, err := root.client.ListObjects(ctx, "")
 	if err != nil {
+		fmt.Printf("ERROR: OnAdd ListObjects failed: %v\n", err)
 		return
 	}
 	root.tree.BuildTree(objects)
@@ -74,9 +75,11 @@ var _ fs.NodeSetattrer = (*S3Node)(nil)
 // TODO: set appropriate time
 func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	if atime, ok := in.GetATime(); ok {
+		fmt.Printf("WARN: Setattr atime requested but not persisted: %v\n", atime)
 		_ = atime
 	}
 	if mtime, ok := in.GetMTime(); ok {
+		fmt.Printf("WARN: Setattr mtime requested but not persisted: %v\n", atime)
 		_ = mtime
 	}
 	if size, ok := in.GetSize(); ok {
@@ -90,6 +93,10 @@ func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrI
 
 // Getattr returns the attributes of a file or directory.
 func (n *S3Node) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+	if n.file == nil {
+	fmt.Printf("ERROR: Getattr called with nil metadata entry\n")
+	return syscall.EIO
+	}
 	// for now, return mode, size and inode
 	if n.file.IsDir {
 		out.Mode = syscall.S_IFDIR | 0755
@@ -114,10 +121,22 @@ func (n *S3Node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 		Mode: syscall.S_IFDIR,
 		Ino:  n.file.Inode,
 	})
+
+	if !n.file.IsDir {
+		fmt.Printf("ERROR: Readdir called on non-directory %q\n", n.file.FileName)
+		return nil, syscall.ENOTDIR
+	}
+	parentIno := n.file.Inode
+	// when n.file.Parent == nil, .. point to itself
+	if n.file.Parent != nil {
+		parentIno = n.file.Parent.Inode
+	} else {
+		fmt.Printf("WARN: Readdir on node %q has nil parent; using self inode for '..'\n", n.file.FileName)
+	}
 	entries = append(entries, fuse.DirEntry{
 		Name: "..",
 		Mode: syscall.S_IFDIR,
-		Ino:  n.file.Parent.Inode,
+		Ino:  parentIno,
 	})
 	// all other files
 	for name, entry := range n.file.Entries {
@@ -139,6 +158,7 @@ func (n *S3Node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 // Open file
 func (n *S3Node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
 	if n.file.IsDir {
+		fmt.Printf("ERROR: Open called with nil metadata entry\n")
 		return nil, 0, syscall.EISDIR
 	}
 	return nil, fuse.FOPEN_KEEP_CACHE, 0
@@ -159,6 +179,7 @@ func (n *S3Node) Read(ctx context.Context, fh fs.FileHandle, dest []byte, off in
 	root := n.Root().Operations().(*S3Root)
 	data, err := root.client.ReadInRange(ctx, n.file.Key, off, end)
 	if err != nil {
+		fmt.Printf("ERROR: ReadInRange failed: key=%q off=%d end=%d err=%v\n", n.file.Key, off, end, err)
 		return nil, syscall.EIO
 	}
 	return fuse.ReadResultData(data), 0
@@ -253,7 +274,7 @@ func (n *S3Node) Unlink(ctx context.Context, name string) syscall.Errno {
 		fmt.Printf("DEBUG: DeleteObject error: %v\n", err)
 		return syscall.EIO
 	}
-	path := "/" + n.Path(nil) + "/" + name
+	path := "/" + n.Path(nil) + "/" + name // Double / ?
 	if err := rootNode.tree.Delete(path); err != nil {
 		return syscall.ENOENT
 	}
@@ -272,6 +293,7 @@ func (r *S3Root) Unlink(ctx context.Context, name string) syscall.Errno {
 		return syscall.EIO
 	}
 	if err := r.tree.Delete("/" + name); err != nil {
+		fmt.Printf("ERROR: metadata delete failed after S3 delete: path=%q err=%v\n", path, err)
 		return syscall.ENOENT
 	}
 	return 0
@@ -284,6 +306,7 @@ func (n *S3Node) Rmdir(ctx context.Context, name string) syscall.Errno {
 	tree := rootNode.tree
 	err := tree.Delete(path)
 	if err != nil {
+		fmt.Printf("ERROR: Rmdir failed: parent=%q child=%q path=%q err=%v\n", n.file.FileName, name, path, err)
 		return syscall.ENOENT
 	}
 	return 0
