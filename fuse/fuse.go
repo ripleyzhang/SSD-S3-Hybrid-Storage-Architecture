@@ -109,13 +109,34 @@ func (n *S3Node) Readdir(ctx context.Context) (fs.DirStream, syscall.Errno) {
 	return fs.NewListDirStream(entries), 0
 }
 
+// Open file
 func (n *S3Node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32, syscall.Errno) {
-	// TODO: implement fuse open
+	if n.file.IsDir {
+		return nil, 0, syscall.EISDIR
+	}
+	if flags&syscall.O_ACCMODE != syscall.O_RDONLY {
+		// for now, only open read-only file
+		return nil, 0, syscall.EROFS
+	}
 	return nil, fuse.FOPEN_KEEP_CACHE, 0
 }
 
+// Read file from offset off
 func (n *S3Node) Read(ctx context.Context, fh fs.FileHandle, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
-	// TODO: implement fuse read
-	// For now return empty content
-	return fuse.ReadResultData([]byte{}), 0
+	if n.file.IsDir {
+		return nil, syscall.EISDIR
+	}
+	if off >= int64(n.file.Size) {
+		return fuse.ReadResultData([]byte{}), 0
+	}
+	end := off + int64(len(dest))
+	if end > int64(n.file.Size) {
+		end = int64(n.file.Size)
+	}
+	root := n.Root().Operations().(*S3Root)
+	data, err := root.client.ReadInRange(ctx, n.file.Key, off, end)
+	if err != nil {
+		return nil, syscall.EIO
+	}
+	return fuse.ReadResultData(data), 0
 }
