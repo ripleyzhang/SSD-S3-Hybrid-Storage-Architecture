@@ -79,7 +79,7 @@ func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrI
 		_ = atime
 	}
 	if mtime, ok := in.GetMTime(); ok {
-		fmt.Printf("WARN: Setattr mtime requested but not persisted: %v\n", atime)
+		fmt.Printf("WARN: Setattr mtime requested but not persisted: %v\n", mtime)
 		_ = mtime
 	}
 	if size, ok := in.GetSize(); ok {
@@ -94,8 +94,8 @@ func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrI
 // Getattr returns the attributes of a file or directory.
 func (n *S3Node) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	if n.file == nil {
-	fmt.Printf("ERROR: Getattr called with nil metadata entry\n")
-	return syscall.EIO
+		fmt.Printf("ERROR: Getattr called with nil metadata entry\n")
+		return syscall.EIO
 	}
 	// for now, return mode, size and inode
 	if n.file.IsDir {
@@ -293,7 +293,6 @@ func (r *S3Root) Unlink(ctx context.Context, name string) syscall.Errno {
 		return syscall.EIO
 	}
 	if err := r.tree.Delete("/" + name); err != nil {
-		fmt.Printf("ERROR: metadata delete failed after S3 delete: path=%q err=%v\n", path, err)
 		return syscall.ENOENT
 	}
 	return 0
