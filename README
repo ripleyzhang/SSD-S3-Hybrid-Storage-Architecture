@@ -1,8 +1,4 @@
-
-
-[![Go Reference](https://pkg.go.dev/badge/gitlab.oit.duke.edu/cy240/ece566-project.svg)](https://pkg.go.dev/gitlab.oit.duke.edu/cy240/ece566-project)
-
-
+[![godoc](https://img.shields.io/badge/go-documentation-blue)](http://localhost:8080)
 
 ```bash
 godoc -http=:8080 -index
