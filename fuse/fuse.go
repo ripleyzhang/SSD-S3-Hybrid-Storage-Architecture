@@ -70,6 +70,7 @@ func BuildFuseTree(ctx context.Context, inode *fs.Inode, dir *metadata.Entry) {
 var _ fs.NodeSetattrer = (*S3Node)(nil)
 
 // Set attribute
+// TODO: set appropriate time
 func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	if atime, ok := in.GetATime(); ok {
 		_ = atime
@@ -231,6 +232,30 @@ func (r *S3Root) Create(ctx context.Context, name string, flags uint32, mode uin
 		Mode: out.Mode,
 	}
 	return r.NewInode(ctx, newNode, stable), nil, 0, 0
+}
+
+// Delete a single file
+func (n *S3Node) Unlink(ctx context.Context, name string) syscall.Errno {
+	path := n.Path(nil) + "/" + name
+	rootNode := n.Root().Operations().(*S3Root)
+	tree := rootNode.tree
+	err := tree.Delete(path)
+	if err != nil {
+		return syscall.ENOENT
+	}
+	return 0
+}
+
+// Remove a directory
+func (n *S3Node) Rmdir(ctx context.Context, name string) syscall.Errno {
+	path := n.Path(nil) + "/" + name
+	rootNode := n.Root().Operations().(*S3Root)
+	tree := rootNode.tree
+	err := tree.Delete(path)
+	if err != nil {
+		return syscall.ENOENT
+	}
+	return 0
 }
 
 // TODO
