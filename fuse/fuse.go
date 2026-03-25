@@ -172,3 +172,26 @@ func (n *S3Node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*
 	}
 	return n.NewInode(ctx, newNode, stable), 0
 }
+
+// Create a new file with the given name
+// Returns an Inode Embedder of the new file node
+func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.CreateOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
+	// add new file node to the metadata tree
+	newKey := n.file.Key + "/" + name
+	newEntry := n.file.AddEntry(name, false, 0, newKey)
+
+	out.Attr.Ino = newEntry.Inode
+	out.Attr.Mode = syscall.S_IFREG | mode
+	out.Attr.Nlink = 1
+	t := uint64(time.Now().Unix())
+	out.Attr.Atime, out.Attr.Mtime, out.Attr.Ctime = t, t, t
+
+	newNode := &S3Node{file: newEntry}
+	stable := fs.StableAttr{
+		Ino:  newEntry.Inode,
+		Mode: out.Attr.Mode,
+	}
+	child := n.NewInode(ctx, newNode, stable)
+
+	return child, nil, 0, 0
+}
