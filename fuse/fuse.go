@@ -2,6 +2,7 @@ package fuse
 
 import (
 	"context"
+	"fmt"
 	"syscall"
 	"time"
 
@@ -194,10 +195,14 @@ func (n *S3Node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*
 // Returns an Inode Embedder of the new file node
 func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	rootNode := n.Root().Operations().(*S3Root)
-	tree := rootNode.tree
-	path := n.Path(nil) + "/" + name
-	newKey := n.file.Key + "/" + name
-	newEntry, err := tree.InsertFile(path, newKey, 0)
+	path := "/" + n.Path(nil) + "/" + name
+	newKey := n.Path(nil) + "/" + name
+	fmt.Printf("DEBUG: path=%q, newKey=%q\n", path, newKey)
+	if err := rootNode.client.PutObject(ctx, newKey, []byte{}); err != nil {
+		fmt.Printf("DEBUG: PutObject error: %v\n", err)
+		return nil, nil, 0, syscall.EIO
+	}
+	newEntry, err := rootNode.tree.InsertFile(path, newKey, 0)
 	if err != nil {
 		return nil, nil, 0, syscall.EEXIST
 	}
@@ -206,10 +211,7 @@ func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uin
 	t := uint64(time.Now().Unix())
 	out.Atime, out.Mtime, out.Ctime = t, t, t
 	newNode := &S3Node{file: newEntry}
-	stable := fs.StableAttr{
-		Ino:  newEntry.Inode,
-		Mode: out.Mode,
-	}
+	stable := fs.StableAttr{Ino: newEntry.Inode, Mode: out.Mode}
 	return n.NewInode(ctx, newNode, stable), nil, 0, 0
 }
 
@@ -218,6 +220,12 @@ func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uin
 func (r *S3Root) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	path := "/" + name
 	newKey := name
+	// put to S3
+	err := r.client.PutObject(ctx, newKey, []byte{})
+	if err != nil {
+		return nil, nil, 0, syscall.EIO
+	}
+	// put to metadata tree
 	newEntry, err := r.tree.InsertFile(path, newKey, 0)
 	if err != nil {
 		return nil, nil, 0, syscall.EEXIST
@@ -234,13 +242,36 @@ func (r *S3Root) Create(ctx context.Context, name string, flags uint32, mode uin
 	return r.NewInode(ctx, newNode, stable), nil, 0, 0
 }
 
-// Delete a single file
+// Delete a single file from regular file node
 func (n *S3Node) Unlink(ctx context.Context, name string) syscall.Errno {
-	path := n.Path(nil) + "/" + name
+	entry, exists := n.file.Entries[name]
+	if !exists {
+		return syscall.ENOENT
+	}
 	rootNode := n.Root().Operations().(*S3Root)
-	tree := rootNode.tree
-	err := tree.Delete(path)
-	if err != nil {
+	if err := rootNode.client.DeleteObject(ctx, entry.Key); err != nil {
+		fmt.Printf("DEBUG: DeleteObject error: %v\n", err)
+		return syscall.EIO
+	}
+	path := "/" + n.Path(nil) + "/" + name
+	if err := rootNode.tree.Delete(path); err != nil {
+		return syscall.ENOENT
+	}
+	return 0
+}
+
+// Delete a single file from root node
+func (r *S3Root) Unlink(ctx context.Context, name string) syscall.Errno {
+	rootEntry, _ := r.tree.GetFile("/")
+	entry, exists := rootEntry.Entries[name]
+	if !exists {
+		return syscall.ENOENT
+	}
+	if err := r.client.DeleteObject(ctx, entry.Key); err != nil {
+		fmt.Printf("DEBUG: DeleteObject error: %v\n", err)
+		return syscall.EIO
+	}
+	if err := r.tree.Delete("/" + name); err != nil {
 		return syscall.ENOENT
 	}
 	return 0
@@ -248,7 +279,7 @@ func (n *S3Node) Unlink(ctx context.Context, name string) syscall.Errno {
 
 // Remove a directory
 func (n *S3Node) Rmdir(ctx context.Context, name string) syscall.Errno {
-	path := n.Path(nil) + "/" + name
+	path := "/" + n.Path(nil) + "/" + name
 	rootNode := n.Root().Operations().(*S3Root)
 	tree := rootNode.tree
 	err := tree.Delete(path)
