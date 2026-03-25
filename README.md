@@ -3,13 +3,16 @@
 
 # godoc
 
+```
 godoc -http=:8080 -index
 
 
 http://localhost:8080/pkg/gitlab.oit.duke.edu/cy240/ece566-project/
+```
 
 
 # Test on minio
+```
 
 ./minio server ece566-project/test_data/ --address ":9000" --console-address ":9001"
 
@@ -25,3 +28,4 @@ go build -o myfs main.go
 <REMOVED_AWS_SECRET_ACCESS_KEY>=minioadmin \
 AWS_DEFAULT_REGION=us-east-1 \
 ./myfs -bucket test-bucket -mountpoint ./mnt -endpoint http://localhost:9000
+```
