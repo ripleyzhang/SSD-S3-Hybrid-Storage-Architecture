@@ -34,30 +34,16 @@ func (root *S3Root) OnAdd(ctx context.Context) {
 	// fetch all objects from S3
 	objects, err := root.client.ListObjects(ctx, "")
 	if err != nil {
-		fmt.Printf("OnAdd: failed to list objects from S3: %v\n", err)
 		return
 	}
-	// build metadata tree
 	root.tree.BuildTree(objects)
-	// find root node in the metadata tree
-	rootFile, err := root.tree.GetFile("/")
-	if err != nil {
-		fmt.Printf("OnAdd: failed to get root metadata node: %v\n", err)
-		return
-	}
-	// build FUSE inode tree
+	rootFile, _ := root.tree.GetFile("/")
 	BuildFuseTree(ctx, &root.Inode, rootFile)
-	if err := BuildFuseTree(...); err != nil {
-    	fmt.Printf("BuildFuseTree failed: %v\n", err)
-    	return
-	}
 }
 
 // A helper: recursively adds all children of a metadata node to the FUSE inode tree.
-func BuildFuseTree(ctx context.Context, inode *fs.Inode, dir *metadata.Entry) error {
+func BuildFuseTree(ctx context.Context, inode *fs.Inode, dir *metadata.Entry) {
 	for name, entry := range dir.Entries {
-		// "." and ".." are logical directory entries used by readdir,
-		// not real children to be materialized in the persistent inode tree.
 		if name == "." || name == ".." {
 			continue
 		}
