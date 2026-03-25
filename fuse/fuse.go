@@ -28,6 +28,7 @@ type S3Root struct {
 
 // Build metadata tree and map into FUSE inode tree.
 // OnAdd is called when this InodeEmbedder is initialized.
+// TODO: dynamically lookup inode
 func (root *S3Root) OnAdd(ctx context.Context) {
 	// fetch all objects from S3
 	objects, err := root.client.ListObjects(ctx, "")
@@ -66,13 +67,32 @@ func BuildFuseTree(ctx context.Context, inode *fs.Inode, dir *metadata.Entry) {
 	}
 }
 
+var _ fs.NodeSetattrer = (*S3Node)(nil)
+
+// Set attribute
+func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	if atime, ok := in.GetATime(); ok {
+		_ = atime
+	}
+	if mtime, ok := in.GetMTime(); ok {
+		_ = mtime
+	}
+	if size, ok := in.GetSize(); ok {
+		n.file.Size = int64(size)
+	}
+	if mode, ok := in.GetMode(); ok {
+		_ = mode
+	}
+	return n.Getattr(ctx, f, out)
+}
+
 // Getattr returns the attributes of a file or directory.
 func (n *S3Node) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	// for now, return mode, size and inode
 	if n.file.IsDir {
 		out.Mode = syscall.S_IFDIR | 0755
 	} else {
-		out.Mode = syscall.S_IFREG | 0444
+		out.Mode = syscall.S_IFREG | 0644
 		out.Size = uint64(n.file.Size)
 	}
 	out.Ino = n.file.Inode
@@ -119,10 +139,9 @@ func (n *S3Node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32,
 	if n.file.IsDir {
 		return nil, 0, syscall.EISDIR
 	}
-	if flags&syscall.O_ACCMODE != syscall.O_RDONLY {
-		// for now, only open read-only file
-		return nil, 0, syscall.EROFS
-	}
+	// if flags&syscall.O_ACCMODE != syscall.O_RDONLY {
+	//	 return nil, 0, syscall.EROFS
+	// }
 	return nil, fuse.FOPEN_KEEP_CACHE, 0
 }
 
@@ -175,23 +194,49 @@ func (n *S3Node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*
 
 // Create a new file with the given name
 // Returns an Inode Embedder of the new file node
-func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.CreateOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
-	// add new file node to the metadata tree
+func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
+	rootNode := n.Root().Operations().(*S3Root)
+	tree := rootNode.tree
+	path := n.Path(nil) + "/" + name
 	newKey := n.file.Key + "/" + name
-	newEntry := n.file.AddEntry(name, false, 0, newKey)
-
-	out.Attr.Ino = newEntry.Inode
-	out.Attr.Mode = syscall.S_IFREG | mode
-	out.Attr.Nlink = 1
+	newEntry, err := tree.InsertFile(path, newKey, 0)
+	if err != nil {
+		return nil, nil, 0, syscall.EEXIST
+	}
+	out.Ino = newEntry.Inode
+	out.Mode = syscall.S_IFREG | mode
 	t := uint64(time.Now().Unix())
-	out.Attr.Atime, out.Attr.Mtime, out.Attr.Ctime = t, t, t
-
+	out.Atime, out.Mtime, out.Ctime = t, t, t
 	newNode := &S3Node{file: newEntry}
 	stable := fs.StableAttr{
 		Ino:  newEntry.Inode,
-		Mode: out.Attr.Mode,
+		Mode: out.Mode,
 	}
-	child := n.NewInode(ctx, newNode, stable)
+	return n.NewInode(ctx, newNode, stable), nil, 0, 0
+}
 
-	return child, nil, 0, 0
+// Create func of S3Root
+func (r *S3Root) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
+	path := "/" + name
+	newKey := name
+	newEntry, err := r.tree.InsertFile(path, newKey, 0)
+	if err != nil {
+		return nil, nil, 0, syscall.EEXIST
+	}
+	out.Ino = newEntry.Inode
+	out.Mode = syscall.S_IFREG | mode
+	t := uint64(time.Now().Unix())
+	out.Atime, out.Mtime, out.Ctime = t, t, t
+	newNode := &S3Node{file: newEntry}
+	stable := fs.StableAttr{
+		Ino:  newEntry.Inode,
+		Mode: out.Mode,
+	}
+	return r.NewInode(ctx, newNode, stable), nil, 0, 0
+}
+
+// TODO
+func (n *S3Node) Write(ctx context.Context, fh fs.FileHandle, data []byte, off int64) (uint32, syscall.Errno) {
+	n.file.Size = int64(off) + int64(len(data))
+	return uint32(len(data)), 0
 }
