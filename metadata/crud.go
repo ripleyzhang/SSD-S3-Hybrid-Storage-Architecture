@@ -1,4 +1,13 @@
 // split a path into parent path and current node
+package metadata
+
+import (
+	"fmt"
+	"strings"
+)
+
+// A helper: split the an absolute path into its parent and the file name
+// Returns the parent and the file name
 func splitPath(path string) (string, string, error) {
 	path = strings.TrimSpace(path)
 	if path == "" || path == "/" {
@@ -18,6 +27,8 @@ func splitPath(path string) (string, string, error) {
 	return "/" + strings.Join(parts[:len(parts)-1], "/"), name, nil
 }
 
+// Get a single file or a directory of the given path
+// Mutex not implemented
 func (tree *MetaTree) lookupUnlocked(path string) (*File, error) {
 	if path == "" || path == "/" {
 		return tree.root, nil
@@ -38,18 +49,13 @@ func (tree *MetaTree) lookupUnlocked(path string) (*File, error) {
 	return cur, nil
 }
 
-func (tree *MetaTree) GetFile(path string) (*File, error) {
-	tree.mutex.RLock()
-	defer tree.mutex.RUnlock()
-	return tree.lookupUnlocked(path)
-}
-
 // Lookup(path)
 func (tree *MetaTree) Lookup(path string) (*File, error) {
 	return tree.GetFile(path)
 }
 
-// Insert(path)
+// Make a directory in the metadata tree
+// Throws an error when path already exists or trying to mkdir under a file
 func (tree *MetaTree) InsertDir(path string) (*File, error) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
@@ -75,6 +81,10 @@ func (tree *MetaTree) InsertDir(path string) (*File, error) {
 	return node, nil
 }
 
+// Insert a file node into the metadata tree
+// path : where to insert into metadata tree
+// key: where to add to the bucket
+// Throws an error when path already exists or trying to mkfile under a file
 func (tree *MetaTree) InsertFile(path string, key string, size int64) (*File, error) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
@@ -100,7 +110,8 @@ func (tree *MetaTree) InsertFile(path string, key string, size int64) (*File, er
 	return node, nil
 }
 
-// delete(path)
+// Remove a single file or an empty directory from the metadata tree
+// Throws an error when the given path is root, or directory is empty, or file not found
 func (tree *MetaTree) Delete(path string) error {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
@@ -127,12 +138,8 @@ func (tree *MetaTree) Delete(path string) error {
 	return nil
 }
 
-// update(path)
-type UpdateAttrs struct {
-	Size *int64
-	Key  *string
-}
-
+// Update attributes of the given file
+// Returns the most-update file node
 func (tree *MetaTree) Update(path string, attrs UpdateAttrs) (*File, error) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
