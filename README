@@ -1,3 +1,10 @@
+```bash
+godoc -http=:8080 -index
+```
+
+http://localhost:8080/pkg/gitlab.oit.duke.edu/cy240/ece566-project/
+
+
 ```
 ./minio server ece566-project/test_data/ --address ":9000" --console-address ":9001"
 
