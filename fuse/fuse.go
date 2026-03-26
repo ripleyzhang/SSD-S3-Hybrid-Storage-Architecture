@@ -408,3 +408,13 @@ func (r *S3Root) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.
 	stable := fs.StableAttr{Ino: newEntry.Inode, Mode: syscall.S_IFDIR}
 	return r.NewInode(ctx, newNode, stable), 0
 }
+
+// TODO
+func (n *S3Node) Flush(ctx context.Context, f fs.FileHandle) syscall.Errno {
+	return 0
+}
+
+// TODO
+func (n *S3Node) Fsync(ctx context.Context, f fs.FileHandle, flags uint32) syscall.Errno {
+	return 0
+}
