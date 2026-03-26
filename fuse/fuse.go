@@ -71,22 +71,50 @@ func BuildFuseTree(ctx context.Context, inode *fs.Inode, dir *metadata.Entry) {
 
 var _ fs.NodeSetattrer = (*S3Node)(nil)
 
-// Set attribute
-// TODO: set appropriate time
+// Set attribute, do truncate for write operations
 func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	if size, ok := in.GetSize(); ok {
+		root := n.Root().Operations().(*S3Root)
+		newSize := int64(size)
+		if newSize == 0 {
+			if err := root.client.PutObject(ctx, n.file.Key, []byte{}); err != nil {
+				fmt.Printf("ERROR: Setattr truncate(0) PutObject failed: key=%q err=%v\n", n.file.Key, err)
+				return syscall.EIO
+			}
+		} else if newSize < n.file.Size {
+			// truncate
+			data, err := root.client.ReadInRange(ctx, n.file.Key, 0, newSize)
+			if err != nil {
+				fmt.Printf("ERROR: Setattr truncate ReadInRange failed: key=%q err=%v\n", n.file.Key, err)
+				return syscall.EIO
+			}
+			if err := root.client.PutObject(ctx, n.file.Key, data); err != nil {
+				fmt.Printf("ERROR: Setattr truncate PutObject failed: key=%q err=%v\n", n.file.Key, err)
+				return syscall.EIO
+			}
+		} else if newSize > n.file.Size {
+			data, err := root.client.GetObject(ctx, n.file.Key)
+			if err != nil {
+				fmt.Printf("ERROR: Setattr extend GetObject failed: key=%q err=%v\n", n.file.Key, err)
+				return syscall.EIO
+			}
+			buf := make([]byte, newSize)
+			copy(buf, data)
+			if err := root.client.PutObject(ctx, n.file.Key, buf); err != nil {
+				fmt.Printf("ERROR: Setattr extend PutObject failed: key=%q err=%v\n", n.file.Key, err)
+				return syscall.EIO
+			}
+		}
+		n.file.Size = newSize
+	}
+
 	if atime, ok := in.GetATime(); ok {
 		fmt.Printf("WARN: Setattr atime requested but not persisted: %v\n", atime)
-		_ = atime
 	}
 	if mtime, ok := in.GetMTime(); ok {
 		fmt.Printf("WARN: Setattr mtime requested but not persisted: %v\n", mtime)
-		_ = mtime
 	}
-	if size, ok := in.GetSize(); ok {
-		n.file.Size = int64(size)
-	}
-	if mode, ok := in.GetMode(); ok {
-		_ = mode
+	if _, ok := in.GetMode(); ok {
 	}
 	return n.Getattr(ctx, f, out)
 }
@@ -311,8 +339,72 @@ func (n *S3Node) Rmdir(ctx context.Context, name string) syscall.Errno {
 	return 0
 }
 
-// TODO
+// write data to file at offset off
 func (n *S3Node) Write(ctx context.Context, fh fs.FileHandle, data []byte, off int64) (uint32, syscall.Errno) {
-	n.file.Size = int64(off) + int64(len(data))
+	root := n.Root().Operations().(*S3Root)
+	// get current obj from s3
+	var existing []byte
+	if n.file.Size > 0 {
+		var err error
+		existing, err = root.client.ReadInRange(ctx, n.file.Key, 0, n.file.Size)
+		if err != nil {
+			fmt.Printf("ERROR: Write ReadInRange failed: key=%q err=%v\n", n.file.Key, err)
+			return 0, syscall.EIO
+		}
+	}
+	newSize := off + int64(len(data))
+	if int64(len(existing)) > newSize {
+		newSize = int64(len(existing))
+	}
+	buf := make([]byte, newSize)
+	copy(buf, existing)
+	copy(buf[off:], data)
+	// write back to s3
+	if err := root.client.PutObject(ctx, n.file.Key, buf); err != nil {
+		fmt.Printf("ERROR: Write PutObject failed: key=%q err=%v\n", n.file.Key, err)
+		return 0, syscall.EIO
+	}
+	n.file.Size = newSize
 	return uint32(len(data)), 0
+}
+
+// Mkdir on regular node
+func (n *S3Node) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	path := "/" + n.Path(nil) + "/" + name
+	rootNode := n.Root().Operations().(*S3Root)
+
+	newEntry, err := rootNode.tree.InsertDir(path)
+	if err != nil {
+		fmt.Printf("ERROR: Mkdir InsertDir failed: path=%q err=%v\n", path, err)
+		return nil, syscall.EEXIST
+	}
+
+	out.Ino = newEntry.Inode
+	out.Mode = syscall.S_IFDIR | mode
+	t := uint64(time.Now().Unix())
+	out.Atime, out.Mtime, out.Ctime = t, t, t
+
+	newNode := &S3Node{file: newEntry}
+	stable := fs.StableAttr{Ino: newEntry.Inode, Mode: syscall.S_IFDIR}
+	return n.NewInode(ctx, newNode, stable), 0
+}
+
+// Mkdir on root node
+func (r *S3Root) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fs.Inode, syscall.Errno) {
+	path := "/" + name
+
+	newEntry, err := r.tree.InsertDir(path)
+	if err != nil {
+		fmt.Printf("ERROR: Mkdir InsertDir failed: path=%q err=%v\n", path, err)
+		return nil, syscall.EEXIST
+	}
+
+	out.Ino = newEntry.Inode
+	out.Mode = syscall.S_IFDIR | mode
+	t := uint64(time.Now().Unix())
+	out.Atime, out.Mtime, out.Ctime = t, t, t
+
+	newNode := &S3Node{file: newEntry}
+	stable := fs.StableAttr{Ino: newEntry.Inode, Mode: syscall.S_IFDIR}
+	return r.NewInode(ctx, newNode, stable), 0
 }
