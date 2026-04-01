@@ -2,23 +2,28 @@ package cache
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"sync"
-
-	"gitlab.oit.duke.edu/cy240/ece566-project/storage"
 )
 
+type ObjectStore interface {
+	ReadInRange(ctx context.Context, key string, start, end int64) ([]byte, error)
+	PutObject(ctx context.Context, key string, data []byte) error
+}
 type Manager struct {
-	blockSize int64             // 4096
-	cacheDir  string            // SSD cache dir
-	client    *storage.S3Client // S3 client
+	blockSize int64  // 4096
+	cacheDir  string // SSD cache dir
+	// client    *storage.S3Client // real S3 client
+	client ObjectStore // for test
 
 	mu         sync.Mutex
 	entries    map[BlockKey]*Entry // RAM note which blocks has been cached
 	fileBlocks map[string]map[int64]*Entry
 }
 
-func NewManager(blockSize int64, cacheDir string, client *storage.S3Client) (*Manager, error) {
+// client *storage.S3Client // real S3 client
+func NewManager(blockSize int64, cacheDir string, client ObjectStore) (*Manager, error) {
 	if err := ensureCacheDir(cacheDir); err != nil {
 		return nil, err
 	}
@@ -71,9 +76,11 @@ func (m *Manager) GetBlock(ctx context.Context, fileKey string, blockIndex int64
 
 	// 1) hit
 	if e, ok := m.getEntry(key); ok {
+		fmt.Printf("CACHE HIT: %s block=%d\n", fileKey, blockIndex)
 		return e, nil
 	}
 
+	fmt.Printf("CACHE MISS: %s block=%d\n", fileKey, blockIndex)
 	// 2) miss -> load from S3
 	start, end := m.blockRange(blockIndex, fileSize)
 	var data []byte
