@@ -3,12 +3,14 @@ package fuse
 import (
 	"context"
 	"fmt"
+	"io"
 	"syscall"
 	"time"
 
 	"github.com/hanwen/go-fuse/v2/fs"
 	"github.com/hanwen/go-fuse/v2/fuse"
 
+	"gitlab.oit.duke.edu/cy240/ece566-project/cache"
 	"gitlab.oit.duke.edu/cy240/ece566-project/metadata"
 	"gitlab.oit.duke.edu/cy240/ece566-project/storage"
 )
@@ -25,6 +27,7 @@ type S3Root struct {
 	fs.Inode
 	client *storage.S3Client
 	tree   *metadata.MetaTree
+	cache  *cache.Manager
 }
 
 // Build metadata tree and map into FUSE inode tree.
@@ -192,25 +195,24 @@ func (n *S3Node) Open(ctx context.Context, flags uint32) (fs.FileHandle, uint32,
 	return nil, fuse.FOPEN_KEEP_CACHE, 0
 }
 
-// Read file from offset off
+// Read file from offset off. Read from SSD
 func (n *S3Node) Read(ctx context.Context, fh fs.FileHandle, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	if n.file.IsDir {
 		return nil, syscall.EISDIR
 	}
-	if off >= int64(n.file.Size) {
+	if off >= n.file.Size {
 		return fuse.ReadResultData([]byte{}), 0
 	}
-	end := off + int64(len(dest))
-	if end > int64(n.file.Size) {
-		end = int64(n.file.Size)
-	}
+
 	root := n.Root().Operations().(*S3Root)
-	data, err := root.client.ReadInRange(ctx, n.file.Key, off, end)
-	if err != nil {
-		fmt.Printf("ERROR: ReadInRange failed: key=%q off=%d end=%d err=%v\n", n.file.Key, off, end, err)
+
+	buf := make([]byte, len(dest))
+	nRead, err := root.cache.ReadAt(ctx, n.file.Key, n.file.Size, buf, off)
+	if err != nil && err != io.EOF {
+		fmt.Printf("ERROR: cache ReadAt failed: key=%q off=%d err=%v\n", n.file.Key, off, err)
 		return nil, syscall.EIO
 	}
-	return fuse.ReadResultData(data), 0
+	return fuse.ReadResultData(buf[:nRead]), 0
 }
 
 // Lookup specific file from the metadata tree
@@ -339,33 +341,16 @@ func (n *S3Node) Rmdir(ctx context.Context, name string) syscall.Errno {
 	return 0
 }
 
-// write data to file at offset off
+// write data to file at offset off. Write to SSD
 func (n *S3Node) Write(ctx context.Context, fh fs.FileHandle, data []byte, off int64) (uint32, syscall.Errno) {
 	root := n.Root().Operations().(*S3Root)
-	// get current obj from s3
-	var existing []byte
-	if n.file.Size > 0 {
-		var err error
-		existing, err = root.client.ReadInRange(ctx, n.file.Key, 0, n.file.Size)
-		if err != nil {
-			fmt.Printf("ERROR: Write ReadInRange failed: key=%q err=%v\n", n.file.Key, err)
-			return 0, syscall.EIO
-		}
-	}
-	newSize := off + int64(len(data))
-	if int64(len(existing)) > newSize {
-		newSize = int64(len(existing))
-	}
-	buf := make([]byte, newSize)
-	copy(buf, existing)
-	copy(buf[off:], data)
-	// write back to s3
-	if err := root.client.PutObject(ctx, n.file.Key, buf); err != nil {
-		fmt.Printf("ERROR: Write PutObject failed: key=%q err=%v\n", n.file.Key, err)
+
+	nWritten, err := root.cache.WriteAt(ctx, n.file.Key, &n.file.Size, data, off)
+	if err != nil {
+		fmt.Printf("ERROR: cache WriteAt failed: key=%q off=%d err=%v\n", n.file.Key, off, err)
 		return 0, syscall.EIO
 	}
-	n.file.Size = newSize
-	return uint32(len(data)), 0
+	return uint32(nWritten), 0
 }
 
 // Mkdir on regular node
@@ -411,10 +396,26 @@ func (r *S3Root) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.
 
 // TODO
 func (n *S3Node) Flush(ctx context.Context, f fs.FileHandle) syscall.Errno {
+	if n.file.IsDir {
+		return syscall.EISDIR
+	}
+	root := n.Root().Operations().(*S3Root)
+	if err := root.cache.FlushFile(ctx, n.file.Key, n.file.Size); err != nil {
+		fmt.Printf("ERROR: FlushFile failed: key=%q err=%v\n", n.file.Key, err)
+		return syscall.EIO
+	}
 	return 0
 }
 
 // TODO
 func (n *S3Node) Fsync(ctx context.Context, f fs.FileHandle, flags uint32) syscall.Errno {
+	if n.file.IsDir {
+		return syscall.EISDIR
+	}
+	root := n.Root().Operations().(*S3Root)
+	if err := root.cache.FlushFile(ctx, n.file.Key, n.file.Size); err != nil {
+		fmt.Printf("ERROR: Fsync failed: key=%q err=%v\n", n.file.Key, err)
+		return syscall.EIO
+	}
 	return 0
 }
