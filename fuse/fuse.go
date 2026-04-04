@@ -117,8 +117,8 @@ func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrI
 	if mtime, ok := in.GetMTime(); ok {
 		fmt.Printf("WARN: Setattr mtime requested but not persisted: %v\n", mtime)
 	}
-	if _, ok := in.GetMode(); ok {
-	}
+	// if _, ok := in.GetMode(); ok {
+	// }
 	return n.Getattr(ctx, f, out)
 }
 
@@ -137,9 +137,9 @@ func (n *S3Node) Getattr(ctx context.Context, f fs.FileHandle, out *fuse.AttrOut
 	}
 	out.Ino = n.file.Inode
 	t := uint64(time.Now().Unix())
-	out.Attr.Atime = t
-	out.Attr.Mtime = t
-	out.Attr.Ctime = t
+	out.Atime = t
+	out.Mtime = t
+	out.Ctime = t
 	return 0
 }
 

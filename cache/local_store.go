@@ -8,11 +8,13 @@ import (
 	"path/filepath"
 )
 
+// block file name
 func blockFileName(key BlockKey) string {
 	sum := sha1.Sum([]byte(fmt.Sprintf("%s:%d", key.FileKey, key.BlockIndex)))
 	return hex.EncodeToString(sum[:]) + ".blk"
 }
 
+// block file path
 func blockFilePath(cacheDir string, key BlockKey) string {
 	return filepath.Join(cacheDir, blockFileName(key))
 }
@@ -33,7 +35,13 @@ func readBlockRange(path string, buf []byte, off int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
+
+	// error check
+	defer func() {
+		if cerr := f.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 
 	return f.ReadAt(buf, off)
 }
@@ -44,16 +52,22 @@ func writeBlockRange(path string, data []byte, off int64) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer f.Close()
+
+	// error check
+	defer func() {
+		if cerr := f.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 
 	return f.WriteAt(data, off)
 }
 
-// delete a block
-func deleteBlockFile(path string) error {
-	err := os.Remove(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	return err
-}
+// // delete a block
+// func deleteBlockFile(path string) error {
+// 	err := os.Remove(path)
+// 	if os.IsNotExist(err) {
+// 		return nil
+// 	}
+// 	return err
+// }

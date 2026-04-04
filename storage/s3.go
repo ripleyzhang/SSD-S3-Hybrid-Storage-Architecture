@@ -17,6 +17,7 @@ type S3Object struct {
 	Size int64
 }
 
+// An object
 type S3Client struct {
 	client *s3.Client
 	bucket string
@@ -107,7 +108,14 @@ func (c *S3Client) ReadInRange(ctx context.Context, key string, off, end int64) 
 	if err != nil {
 		return nil, fmt.Errorf("failed to get object %s: %w", key, err)
 	}
-	defer output.Body.Close()
+
+	// error check
+	defer func() {
+		if cerr := output.Body.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
+
 	data, err := io.ReadAll(output.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read S3 response body: %w", err)
@@ -139,7 +147,13 @@ func (c *S3Client) GetObject(ctx context.Context, key string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get object %s: %w", key, err)
 	}
-	defer output.Body.Close()
+
+	// error check
+	defer func() {
+		if cerr := output.Body.Close(); cerr != nil && err == nil {
+			err = cerr
+		}
+	}()
 	data, err := io.ReadAll(output.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read object body %s: %w", key, err)

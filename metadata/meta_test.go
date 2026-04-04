@@ -146,11 +146,20 @@ func TestListFiles_File(t *testing.T) {
 func TestListFiles_dot(t *testing.T) {
 	tree := buildTestTree()
 	nodeA, err := tree.GetFile("a")
+	if err != nil {
+		t.Fatalf("GetFile(a): %v", err)
+	}
+
 	nodeB, err := tree.GetFile("a/b")
+	if err != nil {
+		t.Fatalf("GetFile(a/b): %v", err)
+	}
+
 	items, err := tree.ListFiles("a/b")
 	if err != nil {
 		t.Fatalf("ListFiles(a/b): %v", err)
 	}
+
 	names := map[string]bool{}
 	for _, item := range items {
 		names[item.FileName] = true
@@ -166,7 +175,7 @@ func TestListFiles_dot(t *testing.T) {
 			if item.Inode != nodeB.Inode {
 				t.Errorf("expected .. inode %d (a's inode), got %d", nodeB.Inode, item.Inode)
 			}
-			return
+			continue
 		}
 		if item.FileName == ".." {
 			if item.Inode != nodeA.Inode {
