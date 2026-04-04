@@ -416,15 +416,21 @@ func (n *S3Node) Flush(ctx context.Context, f fs.FileHandle) syscall.Errno {
 	return 0
 }
 
-// TODO
-func (n *S3Node) Fsync(ctx context.Context, f fs.FileHandle, flags uint32) syscall.Errno {
+var _ fs.NodeReleaser = (*S3Node)(nil)
+
+// Perform local cleanup, and release resources.
+func (n *S3Node) Release(ctx context.Context, f fs.FileHandle) syscall.Errno {
+	if n.file == nil {
+		fmt.Printf("ERROR: Release called with nil metadata entry\n")
+		return syscall.EIO
+	}
 	if n.file.IsDir {
 		return syscall.EISDIR
 	}
-	root := n.Root().Operations().(*S3Root)
-	if err := root.cache.FlushFile(ctx, n.file.Key, n.file.Size); err != nil {
-		fmt.Printf("ERROR: Fsync failed: key=%q err=%v\n", n.file.Key, err)
-		return syscall.EIO
-	}
+
+	// No-op for now:
+	// - Open/Create return nil file handle
+	// - Read/Write operate through cache manager directly by key
+	// - Flush is responsible for write-back
 	return 0
 }
