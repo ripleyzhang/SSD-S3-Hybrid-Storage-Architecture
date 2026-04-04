@@ -21,6 +21,7 @@ stages:          # List of stages for jobs, and their order of execution
   - lint
   - test
   - build
+  - docs
 
 variables:
   CGO_ENABLED: "0"
@@ -58,3 +59,9 @@ build:
   stage: build
   script:
     - go build -v ./...
+
+docs:
+  stage: test
+  script:
+    - go vet ./...
+    - test -f README.md
