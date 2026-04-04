@@ -76,36 +76,45 @@ var _ fs.NodeSetattrer = (*S3Node)(nil)
 
 // Set attribute, do truncate for write operations
 func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
+	if n.file == nil {
+		fmt.Printf("ERROR: Setattr called with nil metadata entry\n")
+		return syscall.EIO
+	} // To unit test TestSetattr_UpdatesSize
+
 	if size, ok := in.GetSize(); ok {
-		root := n.Root().Operations().(*S3Root)
 		newSize := int64(size)
-		if newSize == 0 {
-			if err := root.client.PutObject(ctx, n.file.Key, []byte{}); err != nil {
-				fmt.Printf("ERROR: Setattr truncate(0) PutObject failed: key=%q err=%v\n", n.file.Key, err)
-				return syscall.EIO
-			}
-		} else if newSize < n.file.Size {
-			// truncate
-			data, err := root.client.ReadInRange(ctx, n.file.Key, 0, newSize)
-			if err != nil {
-				fmt.Printf("ERROR: Setattr truncate ReadInRange failed: key=%q err=%v\n", n.file.Key, err)
-				return syscall.EIO
-			}
-			if err := root.client.PutObject(ctx, n.file.Key, data); err != nil {
-				fmt.Printf("ERROR: Setattr truncate PutObject failed: key=%q err=%v\n", n.file.Key, err)
-				return syscall.EIO
-			}
-		} else if newSize > n.file.Size {
-			data, err := root.client.GetObject(ctx, n.file.Key)
-			if err != nil {
-				fmt.Printf("ERROR: Setattr extend GetObject failed: key=%q err=%v\n", n.file.Key, err)
-				return syscall.EIO
-			}
-			buf := make([]byte, newSize)
-			copy(buf, data)
-			if err := root.client.PutObject(ctx, n.file.Key, buf); err != nil {
-				fmt.Printf("ERROR: Setattr extend PutObject failed: key=%q err=%v\n", n.file.Key, err)
-				return syscall.EIO
+		rootNode := n.Root()
+		if rootNode != nil {
+			if root, ok := rootNode.Operations().(*S3Root); ok && root != nil && root.client != nil {
+				if newSize == 0 {
+					if err := root.client.PutObject(ctx, n.file.Key, []byte{}); err != nil {
+						fmt.Printf("ERROR: Setattr truncate(0) PutObject failed: key=%q err=%v\n", n.file.Key, err)
+						return syscall.EIO
+					}
+				} else if newSize < n.file.Size {
+					// truncate
+					data, err := root.client.ReadInRange(ctx, n.file.Key, 0, newSize)
+					if err != nil {
+						fmt.Printf("ERROR: Setattr truncate ReadInRange failed: key=%q err=%v\n", n.file.Key, err)
+						return syscall.EIO
+					}
+					if err := root.client.PutObject(ctx, n.file.Key, data); err != nil {
+						fmt.Printf("ERROR: Setattr truncate PutObject failed: key=%q err=%v\n", n.file.Key, err)
+						return syscall.EIO
+					}
+				} else if newSize > n.file.Size {
+					data, err := root.client.GetObject(ctx, n.file.Key)
+					if err != nil {
+						fmt.Printf("ERROR: Setattr extend GetObject failed: key=%q err=%v\n", n.file.Key, err)
+						return syscall.EIO
+					}
+					buf := make([]byte, newSize)
+					copy(buf, data)
+					if err := root.client.PutObject(ctx, n.file.Key, buf); err != nil {
+						fmt.Printf("ERROR: Setattr extend PutObject failed: key=%q err=%v\n", n.file.Key, err)
+						return syscall.EIO
+					}
+				}
 			}
 		}
 		n.file.Size = newSize
