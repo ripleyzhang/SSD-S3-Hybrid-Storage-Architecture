@@ -82,11 +82,10 @@ func (tree *MetaTree) InsertDir(path string) (*Entry, error) {
 	return node, nil
 }
 
-// Insert a file node into the metadata tree
+// Create and insert a file node into the metadata tree
 // path : where to insert into metadata tree
-// key: where to add to the bucket
 // Throws an error when path already exists or trying to mkfile under a file
-func (tree *MetaTree) InsertFile(path string, key string, size int64) (*Entry, error) {
+func (tree *MetaTree) InsertFile(path string) (*Entry, error) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
 
@@ -106,7 +105,7 @@ func (tree *MetaTree) InsertFile(path string, key string, size int64) (*Entry, e
 		return nil, fmt.Errorf("path already exists: %s", path)
 	}
 
-	node := newFile(tree.newInode(), name, key, size, parent)
+	node := newFile(tree.newInode(), name, parent)
 	parent.Entries[name] = node
 	return node, nil
 }
@@ -153,8 +152,33 @@ func (tree *MetaTree) Update(path string, attrs UpdateAttrs) (*Entry, error) {
 	if attrs.Size != nil {
 		node.Size = *attrs.Size
 	}
-	if attrs.Key != nil {
-		node.Key = *attrs.Key
-	}
+	// TODO: remove chunks if it needs to truncate
 	return node, nil
+}
+
+// Add chunk with index i into the file in path, update file size of the file entry
+func (tree *MetaTree) AddChunk(path string, index int, s3Key string, size int64) error {
+	tree.mutex.Lock()
+	defer tree.mutex.Unlock()
+
+	node, err := tree.lookupUnlocked(path)
+	if err != nil {
+		return err
+	}
+	if node.IsDir {
+		return fmt.Errorf("cannot add chunk to a directory")
+	}
+
+	node.Chunks[index] = &Chunk{
+		Index: index,
+		S3Key: s3Key,
+		Size:  size,
+	}
+
+	var totalSize int64
+	for _, c := range node.Chunks {
+		totalSize += c.Size
+	}
+	node.Size = totalSize
+	return nil
 }

@@ -25,7 +25,6 @@ type MetaTree struct {
 // UpdateAttrs hold the attributes to be changed of a file node
 type UpdateAttrs struct {
 	Size *int64
-	Key  *string
 }
 
 func NewMetaTree() *MetaTree {
