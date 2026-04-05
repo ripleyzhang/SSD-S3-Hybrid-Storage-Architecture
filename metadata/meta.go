@@ -54,7 +54,7 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 		cur_dir := tree.root
 
 		// create directories
-		for _, dir := range dirs[:len(dirs)-1] {
+		for _, dir := range dirs[:len(dirs)-2] {
 			if dir == "" {
 				continue
 			}
@@ -65,18 +65,21 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 			}
 			cur_dir = next_dir
 		}
-
-		fileName := dirs[len(dirs)-1]
+		// create the target file
+		fileName := dirs[len(dirs)-2]
 		if fileName == "" {
 			continue
 		}
-		cur_dir.Entries[fileName] = newFile(
-			tree.newInode(),
-			fileName,
-			obj.Key,
-			obj.Size,
-			cur_dir,
-		)
+		file, exists := cur_dir.Entries[fileName]
+		if !exists {
+			file = newFile(tree.newInode(), fileName, cur_dir)
+			cur_dir.Entries[fileName] = file
+		}
+		// add chunks into the file
+		var chunkIndex int
+		fmt.Sscanf(dirs[len(dirs)-1], "%d", &chunkIndex)
+		chunk := newChunk(chunkIndex, obj.Key, obj.Size)
+		file.Chunks[chunkIndex] = chunk
 	}
 }
 
@@ -127,4 +130,13 @@ func (tree *MetaTree) ListFiles(path string) ([]*Entry, error) {
 	ans = append(ans, &Entry{FileName: ".", IsDir: true, Inode: target.Inode})
 	ans = append(ans, &Entry{FileName: "..", IsDir: true, Inode: target.Parent.Inode})
 	return ans, nil
+}
+
+// Returns chunk with index i of the file
+func (e *Entry) GetChunk(index int) (*Chunk, error) {
+	chunk, exists := e.Chunks[index]
+	if !exists {
+		return nil, fmt.Errorf("chunk %d not found", index)
+	}
+	return chunk, nil
 }
