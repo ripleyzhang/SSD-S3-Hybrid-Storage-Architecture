@@ -209,19 +209,50 @@ func (n *S3Node) Read(ctx context.Context, fh fs.FileHandle, dest []byte, off in
 	if n.file.IsDir {
 		return nil, syscall.EISDIR
 	}
-	if off >= n.file.Size {
+	fileSize := n.file.Size
+	if off >= fileSize {
 		return fuse.ReadResultData([]byte{}), 0
 	}
-
 	root := n.Root().Operations().(*S3Root)
 
-	buf := make([]byte, len(dest))
-	nRead, err := root.cache.ReadAt(ctx, n.file.Key, n.file.Size, buf, off)
-	if err != nil && err != io.EOF {
-		fmt.Printf("ERROR: cache ReadAt failed: key=%q off=%d err=%v\n", n.file.Key, off, err)
-		return nil, syscall.EIO
+	totalRead := 0
+	remaining := len(dest)
+	currOff := off
+	for remaining > 0 && currOff < fileSize {
+		index := int(currOff / metadata.ChunkSize)
+		innerOff := currOff % metadata.ChunkSize
+		canReadInChunk := metadata.ChunkSize - innerOff
+
+		toRead := int64(remaining)
+		if toRead > canReadInChunk {
+			toRead = canReadInChunk
+		}
+		if currOff+toRead > fileSize {
+			toRead = fileSize - currOff
+		}
+
+		chunk, exists := n.file.Chunks[index]
+		if !exists {
+			for i := int64(0); i < toRead; i++ {
+				dest[totalRead+int(i)] = 0
+			}
+		} else {
+			tmpBuf := make([]byte, toRead)
+			nRead, err := root.cache.ReadAt(ctx, chunk.S3Key, chunk.Size, tmpBuf, innerOff)
+			if err != nil && err != io.EOF {
+				return nil, syscall.EIO
+			}
+			copy(dest[totalRead:], tmpBuf[:nRead])
+			if int64(nRead) < toRead {
+				totalRead += nRead
+				break
+			}
+		}
+		totalRead += int(toRead)
+		currOff += toRead
+		remaining -= int(toRead)
 	}
-	return fuse.ReadResultData(buf[:nRead]), 0
+	return fuse.ReadResultData(dest[:totalRead]), 0
 }
 
 // Lookup specific file from the metadata tree

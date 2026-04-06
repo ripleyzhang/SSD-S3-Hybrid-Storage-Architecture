@@ -8,6 +8,8 @@ import (
 	"gitlab.oit.duke.edu/cy240/ece566-project/storage"
 )
 
+const ChunkSize = 4 * 1024 * 1024
+
 // MetaOpr is the interface that the fuse layer depends on.
 type MetaOpr interface {
 	GetFile(path string) (*Entry, error)
