@@ -113,20 +113,35 @@ func TestUpdateFile(t *testing.T) {
 func TestAddChunk(t *testing.T) {
 	tree := NewMetaTree()
 	tree.InsertFile("/file.txt")
-	err := tree.AddChunk("/file.txt", 0, "/file.txt/0", 1024)
+	ts1 := int64(100)
+	err := tree.AddChunk("/file.txt", 0, "/file.txt/0/100", 1024, ts1)
 	if err != nil {
 		t.Fatalf("AddChunk failed: %v", err)
 	}
-	err = tree.AddChunk("/file.txt", 1, "/file.txt/1", 2048)
+	ts2 := int64(200)
+	err = tree.AddChunk("/file.txt", 0, "/file.txt/0/200", 2048, ts2)
 	if err != nil {
-		t.Fatalf("AddChunk failed: %v", err)
+		t.Fatalf("AddChunk (version 2) failed: %v", err)
 	}
+	ts3 := int64(150)
+	err = tree.AddChunk("/file.txt", 1, "/file.txt/1/150", 1024, ts3)
+	if err != nil {
+		t.Fatalf("AddChunk (chunk 1) failed: %v", err)
+	}
+
 	node, _ := tree.GetFile("/file.txt")
-	if node.Size != 3072 {
-		t.Errorf("expected size 3072, got %d", node.Size)
+	expectedSize := int64(ChunkSize) + 1024
+	if node.Size != expectedSize {
+		t.Errorf("expected size %d, got %d", expectedSize, node.Size)
 	}
-	chunk, err := node.GetChunk(1)
-	if err != nil || chunk.S3Key != "/file.txt/1" {
-		t.Errorf("chunk 1 metadata error")
+	chunk0, err := node.GetChunk(0)
+	if err != nil || chunk0.S3Key != "/file.txt/0/200" {
+		t.Errorf("chunk 0 should be the latest version (ts 200)")
+	}
+	tsOld := int64(50)
+	tree.AddChunk("/file.txt", 0, "/file.txt/0/50", 9999, tsOld)
+	chunk0After, _ := node.GetChunk(0)
+	if chunk0After.S3Key == "/file.txt/0/50" {
+		t.Errorf("ERROR: old timestamp overwritten newer version!")
 	}
 }

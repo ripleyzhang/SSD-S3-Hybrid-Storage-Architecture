@@ -157,7 +157,7 @@ func (tree *MetaTree) Update(path string, attrs UpdateAttrs) (*Entry, error) {
 }
 
 // Add chunk with index i into the file in path, update file size of the file entry
-func (tree *MetaTree) AddChunk(path string, index int, s3Key string, size int64) error {
+func (tree *MetaTree) AddChunk(path string, index int, s3Key string, size int64, ts int64) error {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
 
@@ -170,14 +170,26 @@ func (tree *MetaTree) AddChunk(path string, index int, s3Key string, size int64)
 	}
 
 	if oldChunk, exists := node.Chunks[index]; exists {
-		node.Size -= oldChunk.Size
+		if ts <= oldChunk.Timestamp {
+			return nil
+		}
 	}
 
 	node.Chunks[index] = &Chunk{
-		Index: index,
-		S3Key: s3Key,
-		Size:  size,
+		Index:     index,
+		S3Key:     s3Key,
+		Size:      size,
+		Timestamp: ts,
 	}
-	node.Size += size
+
+	var maxOffset int64 = 0
+	for idx, chunk := range node.Chunks {
+		currentChunkEnd := int64(idx)*int64(ChunkSize) + chunk.Size
+		if currentChunkEnd > maxOffset {
+			maxOffset = currentChunkEnd
+		}
+	}
+	node.Size = maxOffset
+
 	return nil
 }

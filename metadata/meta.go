@@ -51,10 +51,11 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 	defer tree.mutex.Unlock()
 
 	for _, obj := range objects {
-		dirs := strings.Split(obj.Key, "/")
+		dirs := strings.Split(strings.Trim(obj.Key, "/"), "/")
+		if len(dirs) < 3 {
+			continue
+		}
 		cur_dir := tree.root
-
-		// create directories
 		for _, dir := range dirs[:len(dirs)-2] {
 			if dir == "" {
 				continue
@@ -66,22 +67,40 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 			}
 			cur_dir = next_dir
 		}
-		// create the target file
 		fileName := dirs[len(dirs)-2]
-		if fileName == "" {
-			continue
-		}
 		file, exists := cur_dir.Entries[fileName]
 		if !exists {
 			file = newFile(tree.newInode(), fileName, cur_dir)
 			cur_dir.Entries[fileName] = file
 		}
-		// add chunks into the file
 		var chunkIndex int
-		fmt.Sscanf(dirs[len(dirs)-1], "%d", &chunkIndex)
-		chunk := newChunk(chunkIndex, obj.Key, obj.Size)
-		file.Chunks[chunkIndex] = chunk
-		file.Size += obj.Size
+		var timestamp int64
+		fmt.Sscanf(dirs[len(dirs)-1], "%d", &timestamp)
+		fmt.Sscanf(dirs[len(dirs)-2], "%d", &chunkIndex)
+		existingChunk, chunkExists := file.Chunks[chunkIndex]
+		if !chunkExists || timestamp > existingChunk.Timestamp {
+			new_chunk := newChunk(chunkIndex, obj.Key, obj.Size)
+			new_chunk.Timestamp = timestamp
+			file.Chunks[chunkIndex] = new_chunk
+		}
+	}
+	tree.recalculateSize(tree.root)
+}
+
+func (tree *MetaTree) recalculateSize(node *Entry) {
+	if !node.IsDir {
+		var maxOffset int64 = 0
+		for idx, chunk := range node.Chunks {
+			offset := int64(idx)*int64(ChunkSize) + chunk.Size
+			if offset > maxOffset {
+				maxOffset = offset
+			}
+		}
+		node.Size = maxOffset
+		return
+	}
+	for _, child := range node.Entries {
+		tree.recalculateSize(child)
 	}
 }
 
