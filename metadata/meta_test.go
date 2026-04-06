@@ -67,8 +67,8 @@ func TestBuildTree(t *testing.T) {
 	if node_abt.Size != 6 {
 		t.Errorf("expected size 6, got %d", node_abt.Size)
 	}
-	chunk0, err := node_abt.GetChunk(0)
-	if err != nil {
+	chunk0, exists := node_abt.Chunks[0]
+	if !exists {
 		t.Fatalf("chunk 0 not found for test.txt: %v", err)
 	}
 
@@ -87,8 +87,8 @@ func TestBuildTree(t *testing.T) {
 	if node_act.Size != 6 {
 		t.Errorf("expected size 6, got %d", node_act.Size)
 	}
-	act_chunk0, err := node_act.GetChunk(0)
-	if err != nil {
+	act_chunk0, exists := node_act.Chunks[0]
+	if !exists {
 		t.Fatalf("chunk 0 not found for test.txt: %v", err)
 	}
 	act_expectedKey := "a/c/test.txt/0"

@@ -50,13 +50,12 @@ func (tree *MetaTree) lookupUnlocked(path string) (*Entry, error) {
 	return cur, nil
 }
 
-// Lookup(path)
+// Lookup is an alias for GetFile.
 func (tree *MetaTree) Lookup(path string) (*Entry, error) {
 	return tree.GetFile(path)
 }
 
-// Make a directory in the metadata tree
-// Throws an error when path already exists or trying to mkdir under a file
+// InsertDir creates a new directory node at path.
 func (tree *MetaTree) InsertDir(path string) (*Entry, error) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
@@ -65,35 +64,6 @@ func (tree *MetaTree) InsertDir(path string) (*Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	parent, err := tree.lookupUnlocked(parentPath)
-	if err != nil {
-		return nil, err
-	}
-	if !parent.IsDir { // check parent is a dir
-		return nil, fmt.Errorf("parent is not a directory: %s", parentPath)
-	}
-	if _, exists := parent.Entries[name]; exists {
-		return nil, fmt.Errorf("path already exists: %s", path)
-	}
-
-	node := newDirectory(tree.newInode(), name, parent)
-	parent.Entries[name] = node
-	return node, nil
-}
-
-// Create and insert a file node into the metadata tree
-// path : where to insert into metadata tree
-// Throws an error when path already exists or trying to mkfile under a file
-func (tree *MetaTree) InsertFile(path string) (*Entry, error) {
-	tree.mutex.Lock()
-	defer tree.mutex.Unlock()
-
-	parentPath, name, err := splitPath(path)
-	if err != nil {
-		return nil, err
-	}
-
 	parent, err := tree.lookupUnlocked(parentPath)
 	if err != nil {
 		return nil, err
@@ -104,42 +74,59 @@ func (tree *MetaTree) InsertFile(path string) (*Entry, error) {
 	if _, exists := parent.Entries[name]; exists {
 		return nil, fmt.Errorf("path already exists: %s", path)
 	}
+	node := newDirectory(tree.newInode(), name, parent)
+	parent.Entries[name] = node
+	return node, nil
+}
 
+// InsertFile creates a new file node at path.
+func (tree *MetaTree) InsertFile(path string) (*Entry, error) {
+	tree.mutex.Lock()
+	defer tree.mutex.Unlock()
+
+	parentPath, name, err := splitPath(path)
+	if err != nil {
+		return nil, err
+	}
+	parent, err := tree.lookupUnlocked(parentPath)
+	if err != nil {
+		return nil, err
+	}
+	if !parent.IsDir {
+		return nil, fmt.Errorf("parent is not a directory: %s", parentPath)
+	}
+	if _, exists := parent.Entries[name]; exists {
+		return nil, fmt.Errorf("path already exists: %s", path)
+	}
 	node := newFile(tree.newInode(), name, parent)
 	parent.Entries[name] = node
 	return node, nil
 }
 
-// Remove a single file or an empty directory from the metadata tree
-// Throws an error when the given path is root, or directory is empty, or file not found
+// Delete removes a file or empty directory at path.
 func (tree *MetaTree) Delete(path string) error {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
 
-	if path == "" || path == "/" { // cannot delete root
+	if path == "" || path == "/" {
 		return fmt.Errorf("cannot delete root")
 	}
-
 	node, err := tree.lookupUnlocked(path)
 	if err != nil {
 		return err
 	}
-
 	if node.IsDir && len(node.Entries) > 0 {
 		return fmt.Errorf("directory not empty: %s", path)
 	}
-
 	parent := node.Parent
 	if parent == nil {
 		return fmt.Errorf("node has no parent: %s", path)
 	}
-
 	delete(parent.Entries, node.FileName)
 	return nil
 }
 
-// Update attributes of the given file
-// Returns the most-update file node
+// Update updates metadata attributes of the file at path.
 func (tree *MetaTree) Update(path string, attrs UpdateAttrs) (*Entry, error) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
@@ -148,15 +135,14 @@ func (tree *MetaTree) Update(path string, attrs UpdateAttrs) (*Entry, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	if attrs.Size != nil {
 		node.Size = *attrs.Size
 	}
-	// TODO: remove chunks if it needs to truncate
 	return node, nil
 }
 
-// Add chunk with index i into the file in path, update file size of the file entry
+// AddChunk registers or updates a chunk on the file at path.
+// ts is used only for concurrent write ordering; it is not part of the S3 key.
 func (tree *MetaTree) AddChunk(path string, index int, s3Key string, size int64, ts int64) error {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
@@ -169,8 +155,9 @@ func (tree *MetaTree) AddChunk(path string, index int, s3Key string, size int64,
 		return fmt.Errorf("cannot add chunk to a directory")
 	}
 
-	if oldChunk, exists := node.Chunks[index]; exists {
-		if ts <= oldChunk.Timestamp {
+	// Only update if this write is newer than what we have
+	if old, exists := node.Chunks[index]; exists {
+		if ts != 0 && ts <= old.Timestamp {
 			return nil
 		}
 	}
@@ -182,14 +169,14 @@ func (tree *MetaTree) AddChunk(path string, index int, s3Key string, size int64,
 		Timestamp: ts,
 	}
 
-	var maxOffset int64 = 0
+	// Recompute apparent file size from all chunks
+	var maxOffset int64
 	for idx, chunk := range node.Chunks {
-		currentChunkEnd := int64(idx)*int64(ChunkSize) + chunk.Size
-		if currentChunkEnd > maxOffset {
-			maxOffset = currentChunkEnd
+		end := int64(idx)*int64(ChunkSize) + chunk.Size
+		if end > maxOffset {
+			maxOffset = end
 		}
 	}
 	node.Size = maxOffset
-
 	return nil
 }

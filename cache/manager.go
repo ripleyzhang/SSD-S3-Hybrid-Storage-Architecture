@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 )
 
@@ -205,4 +206,20 @@ func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, 
 		*fileSize = off
 	}
 	return total, nil
+}
+
+// EvictFile removes all cached blocks for the given fileKey from memory and SSD.
+func (m *Manager) EvictFile(fileKey string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	blocks, ok := m.fileBlocks[fileKey]
+	if !ok {
+		return
+	}
+	for _, entry := range blocks {
+		os.Remove(entry.SSDPath)
+		delete(m.entries, entry.Key)
+	}
+	delete(m.fileBlocks, fileKey)
 }
