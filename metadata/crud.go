@@ -169,16 +169,15 @@ func (tree *MetaTree) AddChunk(path string, index int, s3Key string, size int64)
 		return fmt.Errorf("cannot add chunk to a directory")
 	}
 
+	if oldChunk, exists := node.Chunks[index]; exists {
+		node.Size -= oldChunk.Size
+	}
+
 	node.Chunks[index] = &Chunk{
 		Index: index,
 		S3Key: s3Key,
 		Size:  size,
 	}
-
-	var totalSize int64
-	for _, c := range node.Chunks {
-		totalSize += c.Size
-	}
-	node.Size = totalSize
+	node.Size += size
 	return nil
 }

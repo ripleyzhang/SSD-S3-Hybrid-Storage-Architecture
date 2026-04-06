@@ -79,6 +79,7 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 		fmt.Sscanf(dirs[len(dirs)-1], "%d", &chunkIndex)
 		chunk := newChunk(chunkIndex, obj.Key, obj.Size)
 		file.Chunks[chunkIndex] = chunk
+		file.Size += obj.Size
 	}
 }
 

@@ -57,7 +57,7 @@ func TestInsertDir(t *testing.T) {
 func TestInsertFile(t *testing.T) {
 	tree := NewMetaTree()
 
-	_, err := tree.InsertFile("/file.txt", "file.txt", 123)
+	_, err := tree.InsertFile("/file.txt")
 	if err != nil {
 		t.Fatalf("InsertFile failed: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestInsertFile(t *testing.T) {
 	if node.IsDir {
 		t.Fatalf("/file.txt should be a file")
 	}
-	if node.Size != 123 {
+	if node.Size != 0 {
 		t.Fatalf("wrong size: got %d, want 123", node.Size)
 	}
 }
@@ -77,7 +77,7 @@ func TestInsertFile(t *testing.T) {
 // Delete test
 func TestDeleteFile(t *testing.T) {
 	tree := NewMetaTree()
-	_, err := tree.InsertFile("/file.txt", "file.txt", 123)
+	_, err := tree.InsertFile("/file.txt")
 	if err != nil {
 		t.Fatalf("InsertFile failed: %v", err)
 	}
@@ -94,29 +94,39 @@ func TestDeleteFile(t *testing.T) {
 // Update test
 func TestUpdateFile(t *testing.T) {
 	tree := NewMetaTree()
-	_, err := tree.InsertFile("/file.txt", "file.txt", 123)
-	if err != nil {
-		t.Fatalf("InsertFile failed: %v", err)
-	}
-
+	tree.InsertFile("/file.txt")
 	newSize := int64(456)
-	newKey := "new-file.txt"
-	_, err = tree.Update("/file.txt", UpdateAttrs{
+	_, err := tree.Update("/file.txt", UpdateAttrs{
 		Size: &newSize,
-		Key:  &newKey,
 	})
 	if err != nil {
 		t.Fatalf("Update failed: %v", err)
 	}
-
 	node, err := tree.GetFile("/file.txt")
 	if err != nil {
 		t.Fatalf("GetFile failed: %v", err)
 	}
 	if node.Size != 456 {
-		t.Fatalf("wrong size: got %d, want 456", node.Size)
+		t.Fatalf("wrong size: got %d, expected 456", node.Size)
 	}
-	if node.Key != "new-file.txt" {
-		t.Fatalf("wrong key: got %q", node.Key)
+}
+func TestAddChunk(t *testing.T) {
+	tree := NewMetaTree()
+	tree.InsertFile("/file.txt")
+	err := tree.AddChunk("/file.txt", 0, "/file.txt/0", 1024)
+	if err != nil {
+		t.Fatalf("AddChunk failed: %v", err)
+	}
+	err = tree.AddChunk("/file.txt", 1, "/file.txt/1", 2048)
+	if err != nil {
+		t.Fatalf("AddChunk failed: %v", err)
+	}
+	node, _ := tree.GetFile("/file.txt")
+	if node.Size != 3072 {
+		t.Errorf("expected size 3072, got %d", node.Size)
+	}
+	chunk, err := node.GetChunk(1)
+	if err != nil || chunk.S3Key != "/file.txt/1" {
+		t.Errorf("chunk 1 metadata error")
 	}
 }
