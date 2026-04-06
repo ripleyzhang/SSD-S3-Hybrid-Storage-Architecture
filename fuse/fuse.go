@@ -77,57 +77,26 @@ var _ fs.NodeSetattrer = (*S3Node)(nil)
 // Set attribute, do truncate for write operations
 func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
 	if n.file == nil {
-		fmt.Printf("ERROR: Setattr called with nil metadata entry\n")
 		return syscall.EIO
-	} // To unit test TestSetattr_UpdatesSize
+	}
 
 	if size, ok := in.GetSize(); ok {
 		newSize := int64(size)
-		rootNode := n.Root()
-		if rootNode != nil {
-			if root, ok := rootNode.Operations().(*S3Root); ok && root != nil && root.client != nil {
-				if newSize == 0 {
-					if err := root.client.PutObject(ctx, n.file.Key, []byte{}); err != nil {
-						fmt.Printf("ERROR: Setattr truncate(0) PutObject failed: key=%q err=%v\n", n.file.Key, err)
-						return syscall.EIO
-					}
-				} else if newSize < n.file.Size {
-					// truncate
-					data, err := root.client.ReadInRange(ctx, n.file.Key, 0, newSize)
-					if err != nil {
-						fmt.Printf("ERROR: Setattr truncate ReadInRange failed: key=%q err=%v\n", n.file.Key, err)
-						return syscall.EIO
-					}
-					if err := root.client.PutObject(ctx, n.file.Key, data); err != nil {
-						fmt.Printf("ERROR: Setattr truncate PutObject failed: key=%q err=%v\n", n.file.Key, err)
-						return syscall.EIO
-					}
-				} else if newSize > n.file.Size {
-					data, err := root.client.GetObject(ctx, n.file.Key)
-					if err != nil {
-						fmt.Printf("ERROR: Setattr extend GetObject failed: key=%q err=%v\n", n.file.Key, err)
-						return syscall.EIO
-					}
-					buf := make([]byte, newSize)
-					copy(buf, data)
-					if err := root.client.PutObject(ctx, n.file.Key, buf); err != nil {
-						fmt.Printf("ERROR: Setattr extend PutObject failed: key=%q err=%v\n", n.file.Key, err)
-						return syscall.EIO
-					}
+
+		n.file.Mu.Lock()
+		if newSize == 0 {
+			n.file.Chunks = make(map[int]*metadata.Chunk)
+		} else if newSize < n.file.Size {
+			lastIndex := int((newSize - 1) / metadata.ChunkSize)
+			for idx := range n.file.Chunks {
+				if idx > lastIndex {
+					delete(n.file.Chunks, idx)
 				}
 			}
 		}
 		n.file.Size = newSize
+		n.file.Mu.Unlock()
 	}
-
-	if atime, ok := in.GetATime(); ok {
-		fmt.Printf("WARN: Setattr atime requested but not persisted: %v\n", atime)
-	}
-	if mtime, ok := in.GetMTime(); ok {
-		fmt.Printf("WARN: Setattr mtime requested but not persisted: %v\n", mtime)
-	}
-	// if _, ok := in.GetMode(); ok {
-	// }
 	return n.Getattr(ctx, f, out)
 }
 
@@ -285,16 +254,15 @@ func (n *S3Node) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*
 // Create a new file with the given name
 // Returns an Inode Embedder of the new file node
 func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
-	rootNode := n.Root().Operations().(*S3Root)
-	path := "/" + n.Path(nil) + "/" + name
-	newKey := n.Path(nil) + "/" + name
-	fmt.Printf("DEBUG: path=%q, newKey=%q\n", path, newKey)
-	if err := rootNode.client.PutObject(ctx, newKey, []byte{}); err != nil {
-		fmt.Printf("DEBUG: PutObject error: %v\n", err)
-		return nil, nil, 0, syscall.EIO
+	rootOp := n.Root().Operations().(*S3Root)
+	parentPath := n.file.FullPath
+	path := parentPath + "/" + name
+	if parentPath == "/" {
+		path = "/" + name
 	}
-	newEntry, err := rootNode.tree.InsertFile(path, newKey, 0)
+	newEntry, err := rootOp.tree.InsertFile(path)
 	if err != nil {
+		fmt.Printf("ERROR: Create InsertFile failed: path=%q err=%v\n", path, err)
 		return nil, nil, 0, syscall.EEXIST
 	}
 	out.Ino = newEntry.Inode
@@ -307,24 +275,19 @@ func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uin
 }
 
 // Create func of S3Root
-// TODO: sync into s3
 func (r *S3Root) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	path := "/" + name
-	newKey := name
-	// put to S3
-	err := r.client.PutObject(ctx, newKey, []byte{})
+	newEntry, err := r.tree.InsertFile(path)
 	if err != nil {
-		return nil, nil, 0, syscall.EIO
-	}
-	// put to metadata tree
-	newEntry, err := r.tree.InsertFile(path, newKey, 0)
-	if err != nil {
+		fmt.Printf("ERROR: Root Create InsertFile failed: path=%q err=%v\n", path, err)
 		return nil, nil, 0, syscall.EEXIST
 	}
+
 	out.Ino = newEntry.Inode
 	out.Mode = syscall.S_IFREG | mode
 	t := uint64(time.Now().Unix())
 	out.Atime, out.Mtime, out.Ctime = t, t, t
+
 	newNode := &S3Node{file: newEntry}
 	stable := fs.StableAttr{
 		Ino:  newEntry.Inode,
@@ -340,11 +303,12 @@ func (n *S3Node) Unlink(ctx context.Context, name string) syscall.Errno {
 		return syscall.ENOENT
 	}
 	rootNode := n.Root().Operations().(*S3Root)
-	if err := rootNode.client.DeleteObject(ctx, entry.Key); err != nil {
-		fmt.Printf("DEBUG: DeleteObject error: %v\n", err)
-		return syscall.EIO
+	entry.Mu.Lock()
+	for _, chunk := range entry.Chunks {
+		_ = rootNode.client.DeleteObject(ctx, chunk.S3Key)
 	}
-	path := "/" + n.Path(nil) + "/" + name // Double / ?
+	entry.Mu.Unlock()
+	path := entry.FullPath
 	if err := rootNode.tree.Delete(path); err != nil {
 		return syscall.ENOENT
 	}
@@ -353,16 +317,28 @@ func (n *S3Node) Unlink(ctx context.Context, name string) syscall.Errno {
 
 // Delete a single file from root node
 func (r *S3Root) Unlink(ctx context.Context, name string) syscall.Errno {
-	rootEntry, _ := r.tree.GetFile("/")
+	rootEntry, err := r.tree.GetFile("/")
+	if err != nil {
+		return syscall.ENOENT
+	}
+	rootEntry.Mu.Lock()
 	entry, exists := rootEntry.Entries[name]
+	rootEntry.Mu.Unlock()
+
 	if !exists {
 		return syscall.ENOENT
 	}
-	if err := r.client.DeleteObject(ctx, entry.Key); err != nil {
-		fmt.Printf("DEBUG: DeleteObject error: %v\n", err)
-		return syscall.EIO
+	entry.Mu.Lock()
+	for _, chunk := range entry.Chunks {
+		err := r.client.DeleteObject(ctx, chunk.S3Key)
+		if err != nil {
+			fmt.Printf("WARN: Failed to delete S3 chunk %s: %v\n", chunk.S3Key, err)
+		}
 	}
-	if err := r.tree.Delete("/" + name); err != nil {
+	entry.Mu.Unlock()
+	path := entry.FullPath
+	if err := r.tree.Delete(path); err != nil {
+		fmt.Printf("ERROR: Failed to delete %s from tree: %v\n", path, err)
 		return syscall.ENOENT
 	}
 	return 0
@@ -384,13 +360,47 @@ func (n *S3Node) Rmdir(ctx context.Context, name string) syscall.Errno {
 // write data to file at offset off. Write to SSD
 func (n *S3Node) Write(ctx context.Context, fh fs.FileHandle, data []byte, off int64) (uint32, syscall.Errno) {
 	root := n.Root().Operations().(*S3Root)
+	totalWritten := 0
+	remaining := len(data)
+	currOff := off
+	for remaining > 0 {
+		index := int(currOff / metadata.ChunkSize)
+		innerOff := currOff % metadata.ChunkSize
 
-	nWritten, err := root.cache.WriteAt(ctx, n.file.Key, &n.file.Size, data, off)
-	if err != nil {
-		fmt.Printf("ERROR: cache WriteAt failed: key=%q off=%d err=%v\n", n.file.Key, off, err)
-		return 0, syscall.EIO
+		canWriteInChunk := int64(metadata.ChunkSize) - innerOff
+		toWrite := int64(remaining)
+		if toWrite > canWriteInChunk {
+			toWrite = canWriteInChunk
+		}
+
+		var chunkSize int64
+		n.file.Mu.Lock()
+		chunk, exists := n.file.Chunks[index]
+		if exists {
+			chunkSize = chunk.Size
+		} else {
+			chunkSize = 0
+		}
+		n.file.Mu.Unlock()
+		ts := time.Now().UnixNano()
+		newS3Key := fmt.Sprintf("%s/%d/%d", n.file.FullPath, index, ts)
+		nRead, err := root.cache.WriteAt(ctx, newS3Key, &chunkSize, data[totalWritten:totalWritten+int(toWrite)], innerOff)
+		if err != nil {
+			fmt.Printf("ERROR: WriteAt failed: key=%s err=%v\n", newS3Key, err)
+			return uint32(totalWritten), syscall.EIO
+		}
+		root.tree.AddChunk(n.file.FullPath, index, newS3Key, chunkSize, ts)
+
+		totalWritten += nRead
+		currOff += int64(nRead)
+		remaining -= nRead
 	}
-	return uint32(nWritten), 0
+	n.file.Mu.Lock()
+	if currOff > n.file.Size {
+		n.file.Size = currOff
+	}
+	n.file.Mu.Unlock()
+	return uint32(totalWritten), 0
 }
 
 // Mkdir on regular node
@@ -434,15 +444,24 @@ func (r *S3Root) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.
 	return r.NewInode(ctx, newNode, stable), 0
 }
 
-// TODO
 func (n *S3Node) Flush(ctx context.Context, f fs.FileHandle) syscall.Errno {
 	if n.file.IsDir {
 		return syscall.EISDIR
 	}
 	root := n.Root().Operations().(*S3Root)
-	if err := root.cache.FlushFile(ctx, n.file.Key, n.file.Size); err != nil {
-		fmt.Printf("ERROR: FlushFile failed: key=%q err=%v\n", n.file.Key, err)
-		return syscall.EIO
+
+	n.file.Mu.Lock()
+	chunksToFlush := make([]*metadata.Chunk, 0, len(n.file.Chunks))
+	for _, c := range n.file.Chunks {
+		chunksToFlush = append(chunksToFlush, c)
+	}
+	n.file.Mu.Unlock()
+
+	for _, c := range chunksToFlush {
+		if err := root.cache.FlushFile(ctx, c.S3Key, c.Size); err != nil {
+			fmt.Printf("ERROR: FlushFile failed: key=%q\n", c.S3Key)
+			return syscall.EIO
+		}
 	}
 	return 0
 }

@@ -23,14 +23,23 @@ func makeDir(inode uint64, name string, parent *metadata.Entry) *metadata.Entry 
 
 // make a file node
 func makeFile(inode uint64, name, key string, size int64, parent *metadata.Entry) *metadata.Entry {
-	return &metadata.Entry{
+	e := &metadata.Entry{
 		Inode:    inode,
 		FileName: name,
 		IsDir:    false,
 		Size:     size,
-		Key:      key,
 		Parent:   parent,
+		Chunks:   make(map[int]*metadata.Chunk),
 	}
+	if key != "" {
+		e.Chunks[0] = &metadata.Chunk{
+			Index:     0,
+			S3Key:     key,
+			Size:      size,
+			Timestamp: 0,
+		}
+	}
+	return e
 }
 
 func collectDirEntries(t *testing.T, ds interface {
