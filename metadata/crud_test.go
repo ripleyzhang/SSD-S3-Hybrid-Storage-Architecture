@@ -94,9 +94,9 @@ func TestDeleteFile(t *testing.T) {
 // Update test
 func TestUpdateFile(t *testing.T) {
 	tree := NewMetaTree()
-	tree.InsertFile("/file.txt")
+	_, err := tree.InsertFile("/file.txt")
 	newSize := int64(456)
-	_, err := tree.Update("/file.txt", UpdateAttrs{
+	_, err = tree.Update("/file.txt", UpdateAttrs{
 		Size: &newSize,
 	})
 	if err != nil {
@@ -113,8 +113,8 @@ func TestUpdateFile(t *testing.T) {
 
 func TestAddChunk(t *testing.T) {
 	tree := NewMetaTree()
-	tree.InsertFile("/file.txt")
-	err := tree.AddChunk("/file.txt", 0, "/file.txt/0", 1024, 100)
+	_, err := tree.InsertFile("/file.txt")
+	err = tree.AddChunk("/file.txt", 0, "/file.txt/0", 1024, 100)
 	if err != nil {
 		t.Fatalf("AddChunk failed: %v", err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"sync"
 )
@@ -218,7 +219,9 @@ func (m *Manager) EvictFile(fileKey string) {
 		return
 	}
 	for _, entry := range blocks {
-		os.Remove(entry.SSDPath)
+		if err := os.Remove(entry.SSDPath); err != nil {
+			log.Printf("failed to remove cache file %s: %v", entry.SSDPath, err)
+		}
 		delete(m.entries, entry.Key)
 	}
 	delete(m.fileBlocks, fileKey)

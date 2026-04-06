@@ -27,8 +27,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	os.MkdirAll(*mountpoint, 0755)
-	os.MkdirAll(*cacheDir, 0755)
+	if err := os.MkdirAll(*mountpoint, 0755); err != nil {
+		log.Fatalf("failed to create mountpoint: %v", err)
+	}
+	if err := os.MkdirAll(*cacheDir, 0755); err != nil {
+		log.Fatalf("failed to create mountpoint: %v", err)
+	}
 
 	ctx := context.Background()
 	client, err := storage.NewS3Client(ctx, *bucket, *endpoint)
