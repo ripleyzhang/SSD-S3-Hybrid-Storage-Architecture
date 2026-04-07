@@ -1,7 +1,6 @@
 package fuse
 
 import (
-	"os"
 	"context"
 	"fmt"
 	"io"
@@ -214,11 +213,7 @@ func (n *S3Node) Read(ctx context.Context, fh fs.FileHandle, dest []byte, off in
 		return fuse.ReadResultData([]byte{}), 0
 	}
 
-	root, ok := n.Root().Operations().(*S3Root)
-	if !ok || root == nil || root.cache == nil {
-		fmt.Printf("ERROR: cache manager is not initialized for Read\n")
-		return nil, syscall.EIO
-	}
+	root := n.Root().Operations().(*S3Root)
 
 	buf := make([]byte, len(dest))
 	nRead, err := root.cache.ReadAt(ctx, n.file.Key, n.file.Size, buf, off)
@@ -281,39 +276,29 @@ func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uin
 }
 
 // Create func of S3Root
+// TODO: sync into s3
 func (r *S3Root) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	path := "/" + name
 	newKey := name
-
-	fmt.Fprintf(os.Stderr, "DEBUG: S3Root.Create path=%q key=%q flags=%#x mode=%#o\n", path, newKey, flags, mode)
-
+	// put to S3
 	err := r.client.PutObject(ctx, newKey, []byte{})
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: S3Root.Create PutObject failed: bucket=%q key=%q err=%v\n", r.client.Bucket(), newKey, err)
 		return nil, nil, 0, syscall.EIO
 	}
-
+	// put to metadata tree
 	newEntry, err := r.tree.InsertFile(path, newKey, 0)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "ERROR: S3Root.Create InsertFile failed: path=%q key=%q err=%v\n", path, newKey, err)
-		if delErr := r.client.DeleteObject(ctx, newKey); delErr != nil {
-			fmt.Fprintf(os.Stderr, "WARN: rollback delete failed for key=%q err=%v\n", newKey, delErr)
-		}
 		return nil, nil, 0, syscall.EEXIST
 	}
-
 	out.Ino = newEntry.Inode
 	out.Mode = syscall.S_IFREG | mode
 	t := uint64(time.Now().Unix())
 	out.Atime, out.Mtime, out.Ctime = t, t, t
-
 	newNode := &S3Node{file: newEntry}
 	stable := fs.StableAttr{
 		Ino:  newEntry.Inode,
 		Mode: out.Mode,
 	}
-
-	fmt.Fprintf(os.Stderr, "DEBUG: S3Root.Create success path=%q key=%q ino=%d\n", path, newKey, newEntry.Inode)
 	return r.NewInode(ctx, newNode, stable), nil, 0, 0
 }
 
@@ -367,15 +352,7 @@ func (n *S3Node) Rmdir(ctx context.Context, name string) syscall.Errno {
 
 // write data to file at offset off. Write to SSD
 func (n *S3Node) Write(ctx context.Context, fh fs.FileHandle, data []byte, off int64) (uint32, syscall.Errno) {
-	if n.file.IsDir {
-		return 0, syscall.EISDIR
-	}
-
-	root, ok := n.Root().Operations().(*S3Root)
-	if !ok || root == nil || root.cache == nil {
-		fmt.Printf("ERROR: cache manager is not initialized for Write\n")
-		return 0, syscall.EIO
-	}
+	root := n.Root().Operations().(*S3Root)
 
 	nWritten, err := root.cache.WriteAt(ctx, n.file.Key, &n.file.Size, data, off)
 	if err != nil {
@@ -426,17 +403,12 @@ func (r *S3Root) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.
 	return r.NewInode(ctx, newNode, stable), 0
 }
 
+// TODO
 func (n *S3Node) Flush(ctx context.Context, f fs.FileHandle) syscall.Errno {
 	if n.file.IsDir {
 		return syscall.EISDIR
 	}
-
-	root, ok := n.Root().Operations().(*S3Root)
-	if !ok || root == nil || root.cache == nil {
-		fmt.Printf("ERROR: cache manager is not initialized for Flush\n")
-		return syscall.EIO
-	}
-
+	root := n.Root().Operations().(*S3Root)
 	if err := root.cache.FlushFile(ctx, n.file.Key, n.file.Size); err != nil {
 		fmt.Printf("ERROR: FlushFile failed: key=%q err=%v\n", n.file.Key, err)
 		return syscall.EIO
@@ -456,47 +428,9 @@ func (n *S3Node) Release(ctx context.Context, f fs.FileHandle) syscall.Errno {
 		return syscall.EISDIR
 	}
 
-	root, ok := n.Root().Operations().(*S3Root)
-	if !ok || root == nil || root.cache == nil {
-		fmt.Printf("ERROR: cache manager is not initialized for Release\n")
-		return syscall.EIO
-	}
-
-	if err := root.cache.FlushFile(ctx, n.file.Key, n.file.Size); err != nil {
-		fmt.Printf("ERROR: Release flush failed: key=%q err=%v\n", n.file.Key, err)
-		return syscall.EIO
-	}
-
 	// No-op for now:
 	// - Open/Create return nil file handle
 	// - Read/Write operate through cache manager directly by key
 	// - Flush is responsible for write-back
-	// - Release is responsible for cleaning up cache if needed
-	return 0
-}
-
-// Fsync is called when fsync() is called on a file.
-//  It should flush all dirty data to the underlying storage.
-var _ fs.NodeFsyncer = (*S3Node)(nil)
-
-func (n *S3Node) Fsync(ctx context.Context, f fs.FileHandle, flags uint32) syscall.Errno {
-	if n.file == nil {
-		fmt.Printf("ERROR: Fsync called with nil metadata entry\n")
-		return syscall.EIO
-	}
-	if n.file.IsDir {
-		return syscall.EISDIR
-	}
-
-	root, ok := n.Root().Operations().(*S3Root)
-	if !ok || root == nil || root.cache == nil {
-		fmt.Printf("ERROR: cache manager is not initialized for Fsync\n")
-		return syscall.EIO
-	}
-
-	if err := root.cache.FlushFile(ctx, n.file.Key, n.file.Size); err != nil {
-		fmt.Printf("ERROR: Fsync FlushFile failed: key=%q err=%v\n", n.file.Key, err)
-		return syscall.EIO
-	}
 	return 0
 }
