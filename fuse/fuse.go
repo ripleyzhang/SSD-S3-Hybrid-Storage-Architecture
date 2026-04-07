@@ -1,6 +1,7 @@
 package fuse
 
 import (
+	"os"
 	"context"
 	"fmt"
 	"io"
@@ -280,29 +281,39 @@ func (n *S3Node) Create(ctx context.Context, name string, flags uint32, mode uin
 }
 
 // Create func of S3Root
-// TODO: sync into s3
 func (r *S3Root) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (*fs.Inode, fs.FileHandle, uint32, syscall.Errno) {
 	path := "/" + name
 	newKey := name
-	// put to S3
+
+	fmt.Fprintf(os.Stderr, "DEBUG: S3Root.Create path=%q key=%q flags=%#x mode=%#o\n", path, newKey, flags, mode)
+
 	err := r.client.PutObject(ctx, newKey, []byte{})
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: S3Root.Create PutObject failed: bucket=%q key=%q err=%v\n", r.client.Bucket(), newKey, err)
 		return nil, nil, 0, syscall.EIO
 	}
-	// put to metadata tree
+
 	newEntry, err := r.tree.InsertFile(path, newKey, 0)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "ERROR: S3Root.Create InsertFile failed: path=%q key=%q err=%v\n", path, newKey, err)
+		if delErr := r.client.DeleteObject(ctx, newKey); delErr != nil {
+			fmt.Fprintf(os.Stderr, "WARN: rollback delete failed for key=%q err=%v\n", newKey, delErr)
+		}
 		return nil, nil, 0, syscall.EEXIST
 	}
+
 	out.Ino = newEntry.Inode
 	out.Mode = syscall.S_IFREG | mode
 	t := uint64(time.Now().Unix())
 	out.Atime, out.Mtime, out.Ctime = t, t, t
+
 	newNode := &S3Node{file: newEntry}
 	stable := fs.StableAttr{
 		Ino:  newEntry.Inode,
 		Mode: out.Mode,
 	}
+
+	fmt.Fprintf(os.Stderr, "DEBUG: S3Root.Create success path=%q key=%q ino=%d\n", path, newKey, newEntry.Inode)
 	return r.NewInode(ctx, newNode, stable), nil, 0, 0
 }
 
