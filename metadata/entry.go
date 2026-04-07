@@ -25,13 +25,14 @@ type Entry struct {
 }
 
 // creates a new chunk of file
-func newChunk(index int, s3Key string, size int64) *Chunk {
-	return &Chunk{
-		Index: index,
-		S3Key: s3Key,
-		Size:  size,
-	}
-}
+// unused
+// func newChunk(index int, s3Key string, size int64) *Chunk {
+// 	return &Chunk{
+// 		Index: index,
+// 		S3Key: s3Key,
+// 		Size:  size,
+// 	}
+// }
 
 // Creates a new directory entry with the given inode and name.
 func newDirectory(inode uint64, name string, parent *Entry) *Entry {

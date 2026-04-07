@@ -95,6 +95,9 @@ func TestDeleteFile(t *testing.T) {
 func TestUpdateFile(t *testing.T) {
 	tree := NewMetaTree()
 	_, err := tree.InsertFile("/file.txt")
+	if err != nil {
+		t.Errorf("expected no error, got %v", err)
+	}
 	newSize := int64(456)
 	_, err = tree.Update("/file.txt", UpdateAttrs{
 		Size: &newSize,
@@ -140,7 +143,7 @@ func TestAddChunk(t *testing.T) {
 	if chunk0.Size != 2048 {
 		t.Errorf("chunk 0 size should be 2048 (latest write), got %d", chunk0.Size)
 	}
-	tree.AddChunk("/file.txt", 0, "/file.txt/0", 9999, 50)
+	_ = tree.AddChunk("/file.txt", 0, "/file.txt/0", 9999, 50)
 	if node.Chunks[0].Size == 9999 {
 		t.Errorf("ERROR: old timestamp overwrote newer version!")
 	}
