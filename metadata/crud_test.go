@@ -117,6 +117,9 @@ func TestUpdateFile(t *testing.T) {
 func TestAddChunk(t *testing.T) {
 	tree := NewMetaTree()
 	_, err := tree.InsertFile("/file.txt")
+	if err != nil {
+		t.Fatalf("Failed to insert file: %v", err)
+	}
 	err = tree.AddChunk("/file.txt", 0, "/file.txt/0", 1024, 100)
 	if err != nil {
 		t.Fatalf("AddChunk failed: %v", err)
