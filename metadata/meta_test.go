@@ -8,8 +8,8 @@ import (
 
 func testObjects() []storage.S3Object {
 	return []storage.S3Object{
-		{Key: "a/b/test.txt", Size: 6},
-		{Key: "a/c/test.txt", Size: 6},
+		{Key: "a/b/test.txt/0", Size: 6},
+		{Key: "a/c/test.txt/0", Size: 6},
 	}
 }
 
@@ -67,8 +67,14 @@ func TestBuildTree(t *testing.T) {
 	if node_abt.Size != 6 {
 		t.Errorf("expected size 6, got %d", node_abt.Size)
 	}
-	if node_abt.Key != "a/b/test.txt" {
-		t.Errorf("expected Key a/b/test.txt, got %s", node_abt.Key)
+	chunk0, exists := node_abt.Chunks[0]
+	if !exists {
+		t.Fatalf("chunk 0 not found for test.txt: %v", err)
+	}
+
+	expectedKey := "a/b/test.txt/0"
+	if chunk0.S3Key != expectedKey {
+		t.Errorf("expected Chunk Key %s, got %s", expectedKey, chunk0.S3Key)
 	}
 	// "a/c/test.txt"
 	node_act, err := tree.GetFile("a/c/test.txt")
@@ -81,8 +87,13 @@ func TestBuildTree(t *testing.T) {
 	if node_act.Size != 6 {
 		t.Errorf("expected size 6, got %d", node_act.Size)
 	}
-	if node_act.Key != "a/c/test.txt" {
-		t.Errorf("expected Key a/c/test.txt, got %s", node_act.Key)
+	act_chunk0, exists := node_act.Chunks[0]
+	if !exists {
+		t.Fatalf("chunk 0 not found for test.txt: %v", err)
+	}
+	act_expectedKey := "a/c/test.txt/0"
+	if act_chunk0.S3Key != act_expectedKey {
+		t.Errorf("expected Chunk Key %s, got %s", act_expectedKey, act_chunk0.S3Key)
 	}
 }
 

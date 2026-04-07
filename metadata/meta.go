@@ -8,11 +8,7 @@ import (
 	"gitlab.oit.duke.edu/cy240/ece566-project/storage"
 )
 
-// MetaOpr is the interface that the fuse layer depends on.
-type MetaOpr interface {
-	GetFile(path string) (*Entry, error)
-	ListFiles(path string) ([]*Entry, error)
-}
+const ChunkSize = 4 * 1024 * 1024
 
 // MetaTree holds the entire filesystem tree in memory.
 // It is built once at mount time from S3 object listings.
@@ -25,7 +21,6 @@ type MetaTree struct {
 // UpdateAttrs hold the attributes to be changed of a file node
 type UpdateAttrs struct {
 	Size *int64
-	Key  *string
 }
 
 func NewMetaTree() *MetaTree {
@@ -37,79 +32,108 @@ func NewMetaTree() *MetaTree {
 	}
 }
 
-// Allocate and returns a new inode number.
+// Allocate and return a new inode number.
 func (tree *MetaTree) newInode() uint64 {
 	num := tree.nextInode
 	tree.nextInode++
 	return num
 }
 
-// BuildTree constructs the in-memory tree structure from a flat list of S3 objects.
+// BuildTree constructs the in-memory tree from a flat list of S3 objects.
+//
+// S3 key format: {filePath}/{chunkIndex}
+// Example:  "docs/notes.txt/0"  "docs/notes.txt/1"  "img/photo.jpg/0"
+//
+// Keys with fewer than 2 segments are skipped (they are not chunk objects).
 func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 	tree.mutex.Lock()
 	defer tree.mutex.Unlock()
 
 	for _, obj := range objects {
-		dirs := strings.Split(obj.Key, "/")
-		cur_dir := tree.root
+		// Split into parts: ["docs", "notes.txt", "0"]
+		parts := strings.Split(strings.Trim(obj.Key, "/"), "/")
+		if len(parts) < 2 {
+			// Not a chunk key — skip
+			continue
+		}
 
-		// create directories
-		for _, dir := range dirs[:len(dirs)-1] {
+		// Last part is the chunk index, everything before is the file path
+		chunkIndexStr := parts[len(parts)-1]
+		fileParts := parts[:len(parts)-1]
+
+		var chunkIndex int
+		if _, err := fmt.Sscanf(chunkIndexStr, "%d", &chunkIndex); err != nil {
+			// Last segment is not a number — not a chunk key, skip
+			continue
+		}
+
+		// Walk/create directory nodes for all but the last file part
+		cur := tree.root
+		for _, dir := range fileParts[:len(fileParts)-1] {
 			if dir == "" {
 				continue
 			}
-			next_dir, exists := cur_dir.Entries[dir]
+			next, exists := cur.Entries[dir]
 			if !exists {
-				next_dir = newDirectory(tree.newInode(), dir, cur_dir)
-				cur_dir.Entries[dir] = next_dir
+				next = newDirectory(tree.newInode(), dir, cur)
+				cur.Entries[dir] = next
 			}
-			cur_dir = next_dir
+			cur = next
 		}
 
-		fileName := dirs[len(dirs)-1]
-		if fileName == "" {
-			continue
+		// Create or retrieve the file node
+		fileName := fileParts[len(fileParts)-1]
+		file, exists := cur.Entries[fileName]
+		if !exists {
+			file = newFile(tree.newInode(), fileName, cur)
+			cur.Entries[fileName] = file
 		}
-		cur_dir.Entries[fileName] = newFile(
-			tree.newInode(),
-			fileName,
-			obj.Key,
-			obj.Size,
-			cur_dir,
-		)
+
+		// Register the chunk (fixed key, no versioning needed)
+		if _, alreadyExists := file.Chunks[chunkIndex]; !alreadyExists {
+			file.Chunks[chunkIndex] = &Chunk{
+				Index: chunkIndex,
+				S3Key: obj.Key,
+				Size:  obj.Size,
+			}
+		}
+	}
+
+	tree.recalculateSize(tree.root)
+}
+
+func (tree *MetaTree) recalculateSize(node *Entry) {
+	if !node.IsDir {
+		var maxOffset int64 = 0
+		for idx, chunk := range node.Chunks {
+			offset := int64(idx)*int64(ChunkSize) + chunk.Size
+			if offset > maxOffset {
+				maxOffset = offset
+			}
+		}
+		node.Size = maxOffset
+		return
+	}
+	for _, child := range node.Entries {
+		tree.recalculateSize(child)
 	}
 }
 
-// Lookup a specific file with the given path.
-// "" or "/" for the root directory.
-// Returns an error if the path does not exist.
+// GetFile looks up a file or directory by absolute path.
+// "" or "/" returns the root.
 func (tree *MetaTree) GetFile(path string) (*Entry, error) {
 	tree.mutex.RLock()
 	defer tree.mutex.RUnlock()
 
-	if path == "" || path == "/" {
-		return tree.root, nil
-	}
-
-	dirs := strings.Split(strings.Trim(path, "/"), "/")
-	cur_dir := tree.root
-	for _, dir := range dirs {
-		if dir == "" {
-			continue
-		}
-		next_dir, exists := cur_dir.Entries[dir]
-		if !exists {
-			return nil, fmt.Errorf("path does not exist: %s", path)
-		}
-		cur_dir = next_dir
-	}
-	return cur_dir, nil
+	return tree.lookupUnlocked(path)
 }
 
-// List all files in the given directory.
-// Returns an error if the path does not exist.
+// ListFiles returns all entries in a directory.
 func (tree *MetaTree) ListFiles(path string) ([]*Entry, error) {
-	target, err := tree.GetFile(path)
+	tree.mutex.RLock()
+	defer tree.mutex.RUnlock()
+
+	target, err := tree.lookupUnlocked(path)
 	if err != nil {
 		return nil, err
 	}
@@ -117,10 +141,7 @@ func (tree *MetaTree) ListFiles(path string) ([]*Entry, error) {
 		return nil, fmt.Errorf("%s is not a directory", path)
 	}
 
-	tree.mutex.RLock()
-	defer tree.mutex.RUnlock()
-
-	ans := make([]*Entry, 0, len(target.Entries))
+	ans := make([]*Entry, 0, len(target.Entries)+2)
 	for _, f := range target.Entries {
 		ans = append(ans, f)
 	}
