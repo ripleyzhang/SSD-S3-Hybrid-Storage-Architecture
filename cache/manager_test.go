@@ -64,7 +64,7 @@ func newTestManager(t *testing.T, blockSize int64) (*Manager, *fakeStore, string
 	store := newFakeStore()
 	cacheDir := t.TempDir()
 
-	m, err := NewManager(blockSize, cacheDir, store)
+	m, err := NewManager(blockSize, cacheDir, store, 1<<60)
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
@@ -333,5 +333,74 @@ func TestWriteAt_CreatesLocalBlockFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(e1.SSDPath); err != nil {
 		t.Fatalf("expected block1 file to exist: %v", err)
+	}
+}
+
+func TestLRU_EvictsLeastRecentlyUsed(t *testing.T) {
+	ctx := context.Background()
+
+	store := newFakeStore()
+	store.objects["file1"] = []byte("abcdefghijkl") // 12 bytes, 3 blocks of size 4
+
+	cacheDir := t.TempDir()
+	m, err := NewManager(4, cacheDir, store, 8) // allow 2 blocks
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	// Cache block 0 and 1
+	if _, err := m.GetBlock(ctx, "file1", 0, 12); err != nil {
+		t.Fatalf("GetBlock(0) failed: %v", err)
+	}
+	if _, err := m.GetBlock(ctx, "file1", 1, 12); err != nil {
+		t.Fatalf("GetBlock(1) failed: %v", err)
+	}
+
+	// Touch block 0 so block 1 becomes LRU
+	if _, err := m.GetBlock(ctx, "file1", 0, 12); err != nil {
+		t.Fatalf("GetBlock(0) failed: %v", err)
+	}
+
+	// Loading block 2 should evict block 1 (LRU)
+	if _, err := m.GetBlock(ctx, "file1", 2, 12); err != nil {
+		t.Fatalf("GetBlock(2) failed: %v", err)
+	}
+
+	if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 1}); ok {
+		t.Fatalf("expected block 1 to be evicted")
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 0}); !ok {
+		t.Fatalf("expected block 0 to remain cached")
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 2}); !ok {
+		t.Fatalf("expected block 2 to be cached")
+	}
+}
+
+func TestLRU_EvictDirtyFlushesWriteBack(t *testing.T) {
+	ctx := context.Background()
+
+	store := newFakeStore()
+	store.objects["file1"] = []byte("abcdefgh") // 8 bytes, 2 blocks of size 4
+
+	cacheDir := t.TempDir()
+	m, err := NewManager(4, cacheDir, store, 4) // allow only 1 block
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	fileSize := int64(8)
+	if _, err := m.WriteAt(ctx, "file1", &fileSize, []byte("ZZ"), 2); err != nil {
+		t.Fatalf("WriteAt failed: %v", err)
+	}
+
+	// Bring in another block to exceed capacity and force eviction of dirty block 0.
+	if _, err := m.GetBlock(ctx, "file1", 1, fileSize); err != nil {
+		t.Fatalf("GetBlock(1) failed: %v", err)
+	}
+
+	// Dirty data should have been flushed back before eviction.
+	if got := string(store.objects["file1"]); got != "abZZefgh" {
+		t.Fatalf("expected store object abZZefgh, got %q", got)
 	}
 }

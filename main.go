@@ -19,6 +19,7 @@ func main() {
 	mountpoint := flag.String("mountpoint", "", "local directory to mount at (required)")
 	cacheDir := flag.String("cache", "/tmp/s3_cache_data", "local directory for SSD cache")
 	blockSize := flag.Int64("blocksize", 4096, "size of each cache block")
+	cacheBytes := flag.Int64("cachebytes", 512*1024*1024, "max SSD cache size in bytes (LRU eviction); <=0 disables eviction")
 
 	flag.Parse()
 
@@ -39,7 +40,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to create S3 client: %v", err)
 	}
-	cacheMgr, err := cache.NewManager(*blockSize, *cacheDir, client)
+	cacheMgr, err := cache.NewManager(*blockSize, *cacheDir, client, *cacheBytes)
 	if err != nil {
 		log.Fatalf("failed to initialize cache manager: %v", err)
 	}
