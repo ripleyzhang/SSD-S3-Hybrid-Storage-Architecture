@@ -92,9 +92,13 @@ func (tree *MetaTree) BuildTree(objects []storage.S3Object) {
 		// Register the chunk (fixed key, no versioning needed)
 		if _, alreadyExists := file.Chunks[chunkIndex]; !alreadyExists {
 			file.Chunks[chunkIndex] = &Chunk{
-				Index: chunkIndex,
-				S3Key: obj.Key,
-				Size:  obj.Size,
+				Index:     chunkIndex,
+				Version:   1,
+				ChunkID:   fmt.Sprintf("%s:%d:v1", file.FullPath, chunkIndex),
+				S3Key:     obj.Key,
+				Size:      obj.Size,
+				Timestamp: 0,
+				RefCount:  1,
 			}
 		}
 	}
