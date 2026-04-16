@@ -486,26 +486,8 @@ func (r *S3Root) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.
 	return r.NewInode(ctx, newNode, stable), 0
 }
 
-// Flush is called on each close(). Flushes all dirty chunks to S3.
+// Flush is called on each close(). Do NOT flush on close.
 func (n *S3Node) Flush(ctx context.Context, f fs.FileHandle) syscall.Errno {
-	if n.file.IsDir {
-		return 0
-	}
-	root := n.Root().Operations().(*S3Root)
-
-	n.file.Mu.RLock()
-	chunksToFlush := make([]*metadata.Chunk, 0, len(n.file.Chunks))
-	for _, c := range n.file.Chunks {
-		chunksToFlush = append(chunksToFlush, c)
-	}
-	n.file.Mu.RUnlock()
-
-	for _, c := range chunksToFlush {
-		if err := root.cache.FlushFile(ctx, c.S3Key, c.Size); err != nil {
-			fmt.Printf("ERROR: Flush FlushFile failed: key=%q err=%v\n", c.S3Key, err)
-			return syscall.EIO
-		}
-	}
 	return 0
 }
 
