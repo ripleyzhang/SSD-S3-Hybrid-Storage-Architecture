@@ -78,6 +78,54 @@ a
 b
 hello world
 ```
+---
+## AWS Testing
+### Configure AWS Client
+```
+% apt install awscli
+```
+```
+% aws configure
+AWS Access Key ID [None]: *************JI7Z
+AWS Secret Access Key [None]: ************g3zJ
+Default region name [None]: us-east-2
+Default output format [None]:
+```
+```
+% aws s3 ls
+2026-03-24 23:27:52 ssd-s3-hybrid-storage-architecture
+```
+```
+% aws s3 ls s3://ssd-s3-hybrid-storage-architecture --recursive
+2026-04-16 14:15:56      12288 demo/test.bin
+2026-03-24 23:55:45          0 dir1/
+2026-03-24 23:57:40          0 dir1/sub1/
+2026-03-24 23:58:51          6 dir1/sub1/test3.md
+2026-03-24 23:57:22          9 dir1/test2.md
+2026-03-25 01:11:45          6 dir1/test4.md
+2026-03-24 23:55:31         34 test1.md
+```
+### Check go version
+```
+% go version
+% go version go1.24.0 linux/amd64
+```
+### Compile main.go
+```
+% go build -o myfs main.go
+% ls -l myfs
+```
+### Prepare mountpoint
+```
+% mkdir -p mnt
+% mkdir -p cache_data
+```
+### Mount
+```
+ ./myfs -bucket ssd-s3-hybrid-storage-architecture -mountpoint ./mnt
+```
+
+### Switch to another terminal
 
 ---
 
