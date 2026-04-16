@@ -1,22 +1,38 @@
 package cache
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
 )
 
-// block file name
-func blockFileName(key BlockKey) string {
-	sum := sha1.Sum([]byte(fmt.Sprintf("%s:%d", key.FileKey, key.BlockIndex)))
-	return hex.EncodeToString(sum[:]) + ".blk"
+func encodeFileKey(fileKey string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(fileKey))
 }
 
-// block file path
+func decodeFileKey(encoded string) (string, error) {
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+func blockFileName(key BlockKey) string {
+	return fmt.Sprintf("%s.%d.blk", encodeFileKey(key.FileKey), key.BlockIndex)
+}
+
+func blockMetaName(key BlockKey) string {
+	return fmt.Sprintf("%s.%d.meta.json", encodeFileKey(key.FileKey), key.BlockIndex)
+}
+
 func blockFilePath(cacheDir string, key BlockKey) string {
 	return filepath.Join(cacheDir, blockFileName(key))
+}
+
+func blockMetaPath(cacheDir string, key BlockKey) string {
+	return filepath.Join(cacheDir, blockMetaName(key))
 }
 
 // create block file
