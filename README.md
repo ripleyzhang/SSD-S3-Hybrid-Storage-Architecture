@@ -8,9 +8,8 @@
 
 * API: http://127.0.0.1:9000
 * WebUI: http://127.0.0.1:9001
-* 用户名 / 密码：`minioadmin / minioadmin`
+* username/password: 'minioadmin/minioadmin'
 
----
 
 ## 2. 配置 mc（MinIO 客户端）
 
@@ -18,7 +17,6 @@
 ./mc alias set myminio http://127.0.0.1:9000 minioadmin minioadmin
 ```
 
----
 
 ## 3. 创建 bucket 并上传测试数据
 
@@ -35,7 +33,6 @@ echo "hello world" > test.txt
 go build -o myfs main.go
 ```
 
----
 
 ## 5. 创建挂载目录和缓存目录
 
@@ -44,9 +41,8 @@ mkdir -p ./mnt
 mkdir -p ./cache
 ```
 
----
 
-## 6. 设置 MinIO 认证信息
+## 6. set MinIO
 
 ```bash
 export <REMOVED_AWS_ACCESS_KEY_ID>=minioadmin
@@ -54,9 +50,8 @@ export <REMOVED_AWS_SECRET_ACCESS_KEY>=minioadmin
 export AWS_DEFAULT_REGION=us-east-1
 ```
 
----
 
-## 7. 启动文件系统
+## 7. Start the fs
 
 ```bash
 ./myfs \
@@ -67,7 +62,6 @@ export AWS_DEFAULT_REGION=us-east-1
   -endpoint http://127.0.0.1:9000
 ```
 
----
 
 ## 8. 验证挂载
 

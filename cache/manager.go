@@ -20,16 +20,20 @@ type Manager struct {
     cacheDir  string
     client    ObjectStore
 
-    mu            sync.Mutex
-    entries       map[BlockKey]*Entry
-    fileBlocks    map[string]map[int64]*Entry
-    fileSizes     map[string]int64
-    lru           *list.List
-    cacheBytes    int64
-    maxCacheBytes int64
+    mu                 sync.Mutex
+    entries            map[BlockKey]*Entry
+    fileBlocks         map[string]map[int64]*Entry
+    fileSizes          map[string]int64
+    lru                *list.List
+    cacheBytes         int64
+    maxCacheBytes      int64
+    highWatermarkBytes int64
 }
 
-const DefaultMaxCacheBytes int64 = 256 * 1024 * 1024
+const (
+    DefaultMaxCacheBytes int64 = 256 * 1024 * 1024
+    DefaultHighWatermarkRatio float64 = 0.80
+)
 
 func NewManager(blockSize int64, cacheDir string, client ObjectStore, maxCacheBytes int64) (*Manager, error) {
     if err := ensureCacheDir(cacheDir); err != nil {
@@ -38,15 +42,20 @@ func NewManager(blockSize int64, cacheDir string, client ObjectStore, maxCacheBy
     if maxCacheBytes <= 0 {
         maxCacheBytes = DefaultMaxCacheBytes
     }
+    highWatermarkBytes := int64(float64(maxCacheBytes) * DefaultHighWatermarkRatio)
+    if highWatermarkBytes <= 0 {
+        highWatermarkBytes = maxCacheBytes
+    }
     return &Manager{
-        blockSize:     blockSize,
-        cacheDir:      cacheDir,
-        client:        client,
-        entries:       make(map[BlockKey]*Entry),
-        fileBlocks:    make(map[string]map[int64]*Entry),
-        fileSizes:     make(map[string]int64),
-        lru:           list.New(),
-        maxCacheBytes: maxCacheBytes,
+        blockSize:           blockSize,
+        cacheDir:            cacheDir,
+        client:              client,
+        entries:             make(map[BlockKey]*Entry),
+        fileBlocks:          make(map[string]map[int64]*Entry),
+        fileSizes:           make(map[string]int64),
+        lru:                 list.New(),
+        maxCacheBytes:       maxCacheBytes,
+        highWatermarkBytes:  highWatermarkBytes,
     }, nil
 }
 
@@ -117,6 +126,12 @@ func (m *Manager) Stats() (cacheBytes int64, maxCacheBytes int64, blocks int) {
     m.mu.Lock()
     defer m.mu.Unlock()
     return m.cacheBytes, m.maxCacheBytes, len(m.entries)
+}
+
+func (m *Manager) HighWatermarkBytes() int64 {
+    m.mu.Lock()
+    defer m.mu.Unlock()
+    return m.highWatermarkBytes
 }
 
 func (m *Manager) GetBlock(ctx context.Context, fileKey string, blockIndex int64, fileSize int64) (*Entry, error) {
@@ -277,7 +292,7 @@ func (m *Manager) removeEntryLocked(entry *Entry) {
 func (m *Manager) evictIfNeeded(ctx context.Context) error {
     for {
         m.mu.Lock()
-        needEvict := m.cacheBytes > m.maxCacheBytes
+        needEvict := m.cacheBytes > m.highWatermarkBytes
         m.mu.Unlock()
         if !needEvict {
             return nil
@@ -309,6 +324,7 @@ func (m *Manager) evictOne(ctx context.Context) error {
     if cleanCandidate != nil {
         m.mu.Lock()
         if _, ok := m.entries[cleanCandidate.Key]; ok {
+            fmt.Printf("EVICT: %s block=%d dirty=false\n", cleanCandidate.Key.FileKey, cleanCandidate.Key.BlockIndex)
             m.removeEntryLocked(cleanCandidate)
         }
         m.mu.Unlock()
@@ -324,6 +340,7 @@ func (m *Manager) evictOne(ctx context.Context) error {
     }
     m.mu.Lock()
     if _, ok := m.entries[dirtyCandidate.Key]; ok {
+        fmt.Printf("EVICT: %s block=%d dirty=true\n", dirtyCandidate.Key.FileKey, dirtyCandidate.Key.BlockIndex)
         m.removeEntryLocked(dirtyCandidate)
     }
     m.mu.Unlock()

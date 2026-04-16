@@ -151,28 +151,58 @@ func TestWriteAt_CreatesLocalBlockFiles(t *testing.T) {
     if _, err := os.Stat(e1.SSDPath); err != nil { t.Fatalf("expected block1 file to exist: %v", err) }
 }
 
-func TestAutomaticEvictionPrefersCleanBlocks(t *testing.T) {
+func TestEvictionTriggersAtHighWatermark(t *testing.T) {
     ctx := context.Background()
-    store := newFakeStore(); store.objects["file1"] = []byte("abcdefghijkl")
-    m, err := NewManager(4, t.TempDir(), store, 8)
+    store := newFakeStore(); store.objects["file1"] = []byte("abcdefghij")
+    m, err := NewManager(4, t.TempDir(), store, 10)
     if err != nil { t.Fatal(err) }
-    buf := make([]byte, 12)
-    if _, err := m.ReadAt(ctx, "file1", 12, buf, 0); err != nil { t.Fatal(err) }
-    if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 0}); ok { t.Fatal("expected least-recently-used clean block 0 to be evicted") }
-    if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 1}); !ok { t.Fatal("expected block 1 to remain cached") }
-    if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 2}); !ok { t.Fatal("expected block 2 to remain cached") }
+
+    buf := make([]byte, 8)
+    if _, err := m.ReadAt(ctx, "file1", 10, buf, 0); err != nil { t.Fatal(err) }
+
     cacheBytes, maxBytes, blocks := m.Stats()
-    if cacheBytes > maxBytes || blocks != 2 { t.Fatalf("unexpected cache stats bytes=%d max=%d blocks=%d", cacheBytes, maxBytes, blocks) }
+    if cacheBytes != 8 || maxBytes != 10 || blocks != 2 {
+        t.Fatalf("expected cache to stay at high watermark without eviction, bytes=%d max=%d blocks=%d", cacheBytes, maxBytes, blocks)
+    }
+
+    buf = make([]byte, 10)
+    if _, err := m.ReadAt(ctx, "file1", 10, buf, 0); err != nil { t.Fatal(err) }
+
+    cacheBytes, _, blocks = m.Stats()
+    if cacheBytes > m.HighWatermarkBytes() {
+        t.Fatalf("expected cache bytes <= high watermark, got %d > %d", cacheBytes, m.HighWatermarkBytes())
+    }
+    if blocks != 2 {
+        t.Fatalf("expected eviction to drop back to two blocks, got %d blocks", blocks)
+    }
 }
 
-func TestAutomaticEvictionFlushesDirtyWhenNecessary(t *testing.T) {
+func TestDirtyDataStaysCachedUntilEvictionPressure(t *testing.T) {
     ctx := context.Background()
     store := newFakeStore(); store.objects["file1"] = []byte("abcdefgh")
-    m, err := NewManager(4, t.TempDir(), store, 4)
+    m, err := NewManager(4, t.TempDir(), store, 16)
     if err != nil { t.Fatal(err) }
+
     fileSize := int64(8)
     if _, err := m.WriteAt(ctx, "file1", &fileSize, []byte("XY"), 3); err != nil { t.Fatal(err) }
-    if string(store.objects["file1"]) != "abcXYfgh" { t.Fatalf("expected dirty eviction to flush file, got %q", string(store.objects["file1"])) }
-    if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 0}); ok { t.Fatal("expected dirty LRU block 0 to be evicted after flush") }
-    if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 1}); !ok { t.Fatal("expected newer block 1 to remain cached") }
+    if store.putCalls != 0 {
+        t.Fatalf("expected no write-back before eviction pressure, got %d put calls", store.putCalls)
+    }
+    if string(store.objects["file1"]) != "abcdefgh" {
+        t.Fatalf("expected backend object unchanged before eviction, got %q", string(store.objects["file1"]))
+    }
+
+    store.objects["file2"] = []byte("ijklmnop")
+    otherFileSize := int64(8)
+    if _, err := m.WriteAt(ctx, "file2", &otherFileSize, []byte("QRSTU"), 3); err != nil { t.Fatal(err) }
+
+    if store.putCalls == 0 {
+        t.Fatal("expected dirty eviction to trigger a write-back")
+    }
+    if string(store.objects["file1"]) != "abcXYfgh" {
+        t.Fatalf("expected dirty eviction to flush file1, got %q", string(store.objects["file1"]))
+    }
+    if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 0}); ok {
+        t.Fatal("expected dirty LRU block from file1 to be evicted after flush")
+    }
 }
