@@ -34,7 +34,6 @@ type Manager struct {
 	mu            sync.Mutex
 	entries       map[BlockKey]*Entry
 	fileBlocks    map[string]map[int64]*Entry
-	fileSizes          map[string]int64
 	lru           *list.List
 	capacityBytes int64
 	lowWatermark  int64
@@ -100,26 +99,37 @@ func (m *Manager) blockRange(blockIndex int64, fileSize int64) (start int64, end
 }
 
 func (m *Manager) touchEntryLocked(e *Entry) {
-	if e.lruElem != nil {
-		m.lru.MoveToFront(e.lruElem)
+	if e == nil {
 		return
 	}
-	e.lruElem = m.lru.PushFront(e)
+	if e.lruElem != nil {
+		m.lru.MoveToFront(e.lruElem)
+	} else {
+		e.lruElem = m.lru.PushFront(e)
+	}
+
+	e.mu.Lock()
+	e.LastAccessUnix = time.Now().UnixNano()
+	e.mu.Unlock()
 }
 
 func (m *Manager) getEntry(key BlockKey) (*Entry, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	// defer m.mu.Unlock()
 	e, ok := m.entries[key]
 	if ok {
 		m.touchEntryLocked(e)
+	}
+	m.mu.Unlock()
+	if ok {
+		m.persistEntry(e)
 	}
 	return e, ok
 }
 
 func (m *Manager) putEntry(e *Entry) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	// defer m.mu.Unlock()
 	m.entries[e.Key] = e
 	if _, ok := m.fileBlocks[e.Key.FileKey]; !ok {
 		m.fileBlocks[e.Key.FileKey] = make(map[int64]*Entry)
@@ -127,20 +137,36 @@ func (m *Manager) putEntry(e *Entry) {
 	m.fileBlocks[e.Key.FileKey][e.Key.BlockIndex] = e
 	m.touchEntryLocked(e)
 	m.currentSize += e.Size
+	m.mu.Unlock()
+
+	m.persistEntry(e)
 }
 
 func (m *Manager) noteEntryResize(e *Entry, newSize int64) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if newSize <= e.Size {
+		m.mu.Unlock()
 		return
 	}
 	m.currentSize += newSize - e.Size
+	e.mu.Lock()
 	e.Size = newSize
+	e.mu.Unlock()
 	m.touchEntryLocked(e)
+	m.mu.Unlock()
+
+	m.persistEntry(e)
 }
 
 func (m *Manager) removeEntryLocked(e *Entry) {
+	if e == nil {
+		return
+	}
+
+	if err := deleteSidecar(m.cacheDir, e.Key); err != nil {
+		log.Printf("failed to remove sidecar for %v: %v", e.Key, err)
+	}
+
 	if e.lruElem != nil {
 		m.lru.Remove(e.lruElem)
 		e.lruElem = nil
@@ -284,7 +310,13 @@ func (m *Manager) GetBlock(ctx context.Context, fileKey string, blockIndex int64
 	if err := writeWholeBlock(path, data); err != nil {
 		return nil, err
 	}
-	e := &Entry{Key: key, SSDPath: path, Size: int64(len(data)), Dirty: false}
+	e := &Entry{
+	Key:            key,
+	SSDPath:        path,
+	Size:           int64(len(data)),
+	Dirty:          false,
+	LastAccessUnix: time.Now().UnixNano(),
+	}
 	m.putEntry(e)
 	if err := m.ensureCapacity(ctx, &e.Key); err != nil {
 		return nil, err
@@ -340,6 +372,7 @@ func (m *Manager) ReadAt(ctx context.Context, fileKey string, fileSize int64, bu
 func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, data []byte, off int64) (int, error) {
 	total := 0
 	remain := len(data)
+
 	for remain > 0 {
 		blockIndex := off / m.blockSize
 		blockOff := off % m.blockSize
@@ -351,32 +384,36 @@ func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, 
 		entry.mu.Lock()
 		prevSize := entry.Size
 		n, err := writeBlockRange(entry.SSDPath, data[total:total+canWrite], blockOff)
-		var newBlockSize int64
+		var newBlockSize int64 = prevSize
 		if err == nil {
 			entry.Dirty = true
-			newBlockSize = blockOff + int64(n)
+			entry.LastAccessUnix = time.Now().UnixNano()
+			if candidate := blockOff + int64(n); candidate > newBlockSize {
+				newBlockSize = candidate
+			}
 		}
 		entry.mu.Unlock()
+
+		if err == nil {
+			m.persistEntry(entry)
+		}
 		if err != nil {
 			return total, err
 		}
-		if newBlockSize > entry.Size {
+
+		if newBlockSize > prevSize {
 			m.noteEntryResize(entry, newBlockSize)
 		}
-		if err := m.ensureCapacity(ctx, &entry.Key); err != nil {
-			return total, err
-		}
+
 		total += n
 		off += int64(n)
 		remain -= n
 	}
+
 	if off > *fileSize {
 		*fileSize = off
 	}
-	m.rememberFileSize(fileKey, *fileSize)
-	if err := m.evictIfNeeded(ctx); err != nil {
-		return total, err
-	}
+
 	return total, nil
 }
 

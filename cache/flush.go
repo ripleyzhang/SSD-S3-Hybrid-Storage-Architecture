@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"io"
+	"time"
 )
 
 func (m *Manager) computedObjectSize(objectKey string, fallback int64) int64 {
@@ -34,14 +35,20 @@ func (m *Manager) FlushObject(ctx context.Context, objectKey string, objectSize 
 			return err
 		}
 		m.mu.Lock()
+		var toPersist []*Entry
 		if blocks, ok := m.fileBlocks[objectKey]; ok {
 			for _, entry := range blocks {
 				entry.mu.Lock()
 				entry.Dirty = false
+				entry.LastAccessUnix = time.Now().UnixNano()
 				entry.mu.Unlock()
+				toPersist = append(toPersist, entry)
 			}
 		}
 		m.mu.Unlock()
+		for _, entry := range toPersist {
+			m.persistEntry(entry)
+		}
 		return nil
 	}
 
@@ -68,14 +75,21 @@ func (m *Manager) FlushObject(ctx context.Context, objectKey string, objectSize 
 	}
 
 	m.mu.Lock()
+	var toPersist []*Entry
 	if blocks, ok := m.fileBlocks[objectKey]; ok {
 		for _, entry := range blocks {
 			entry.mu.Lock()
 			entry.Dirty = false
+			entry.LastAccessUnix = time.Now().UnixNano()
 			entry.mu.Unlock()
+			toPersist = append(toPersist, entry)
 		}
 	}
 	m.mu.Unlock()
+
+	for _, entry := range toPersist {
+		m.persistEntry(entry)
+	}
 	return nil
 }
 
