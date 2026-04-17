@@ -77,7 +77,27 @@ func (m *Manager) persistEntry(e *Entry) {
 	if e == nil {
 		return
 	}
-	if err := writeSidecar(m.cacheDir, e); err != nil {
+
+	e.mu.RLock()
+	meta := PersistedBlockMeta{
+		FileKey:        e.Key.FileKey,
+		BlockIndex:     e.Key.BlockIndex,
+		Size:           e.Size,
+		Dirty:          e.Dirty,
+		LastAccessUnix: e.LastAccessUnix,
+	}
+	e.mu.RUnlock()
+
+	log.Printf("persist sidecar key=%v dirty=%v size=%d lastAccess=%d",
+	e.Key, meta.Dirty, meta.Size, meta.LastAccessUnix)
+	
+	data, err := json.MarshalIndent(meta, "", "  ")
+	if err != nil {
+		log.Printf("failed to marshal sidecar for %v: %v", e.Key, err)
+		return
+	}
+
+	if err := os.WriteFile(blockMetaPath(m.cacheDir, e.Key), data, 0o644); err != nil {
 		log.Printf("failed to persist sidecar for %v: %v", e.Key, err)
 	}
 }

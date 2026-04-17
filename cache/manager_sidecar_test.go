@@ -75,7 +75,7 @@ func TestWriteAtMarksDirtyAndPersists(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	fileSize := int64(4)
+	fileSize := int64(0) 
 	n, err := m.WriteAt(ctx, "/foo.txt/0", &fileSize, []byte("XY"), 0)
 	if err != nil {
 		t.Fatalf("WriteAt failed: %v", err)
@@ -102,15 +102,92 @@ func TestWriteAtMarksDirtyAndPersists(t *testing.T) {
 	}
 }
 
-func TestFlushFileClearsDirtyAndPersists(t *testing.T) {
+func TestWriteAtPersistsDirtyBeforeFlush(t *testing.T) {
 	cacheDir := t.TempDir()
-	m, err := NewManager(4, cacheDir, &fakeStore{}, 1024)
+
+	store := &fakeStore{
+		objects: map[string][]byte{
+			"file1": []byte("abcd"),
+		},
+	}
+
+	m, err := NewManager(4, cacheDir, store, 1024)
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	fileSize := int64(4)
+	_, err = m.WriteAt(context.Background(), "file1", &fileSize, []byte("XY"), 0)
+	if err != nil {
+		t.Fatalf("WriteAt failed: %v", err)
+	}
+
+	key := BlockKey{FileKey: "file1", BlockIndex: 0}
+	meta, err := readSidecar(blockMetaPath(cacheDir, key))
+	if err != nil {
+		t.Fatalf("readSidecar failed: %v", err)
+	}
+
+	if !meta.Dirty {
+		t.Fatalf("expected dirty=true right after WriteAt, got false")
+	}
+}
+
+func TestWriteThenFlushChangesDirtyTrueToFalse(t *testing.T) {
+	cacheDir := t.TempDir()
+
+	store := &fakeStore{
+		objects: map[string][]byte{
+			"file1": []byte("abcd"),
+		},
+	}
+
+	m, err := NewManager(4, cacheDir, store, 1024)
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
 
 	ctx := context.Background()
 	fileSize := int64(4)
+
+	_, err = m.WriteAt(ctx, "file1", &fileSize, []byte("XY"), 0)
+	if err != nil {
+		t.Fatalf("WriteAt failed: %v", err)
+	}
+
+	key := BlockKey{FileKey: "file1", BlockIndex: 0}
+
+	meta1, err := readSidecar(blockMetaPath(cacheDir, key))
+	if err != nil {
+		t.Fatalf("readSidecar after write failed: %v", err)
+	}
+	if !meta1.Dirty {
+		t.Fatalf("after WriteAt: expected dirty=true, got false")
+	}
+
+	if err := m.FlushFile(ctx, "file1", fileSize); err != nil {
+		t.Fatalf("FlushFile failed: %v", err)
+	}
+
+	meta2, err := readSidecar(blockMetaPath(cacheDir, key))
+	if err != nil {
+		t.Fatalf("readSidecar after flush failed: %v", err)
+	}
+	if meta2.Dirty {
+		t.Fatalf("after FlushFile: expected dirty=false, got true")
+	}
+}
+
+func TestFlushFileClearsDirtyAndPersists(t *testing.T) {
+	cacheDir := t.TempDir()
+	store := newFakeStore()
+	m, err := NewManager(4, cacheDir, store, 1024)
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	ctx := context.Background()
+	fileSize := int64(0)
 
 	_, err = m.WriteAt(ctx, "/foo.txt/0", &fileSize, []byte("ABCD"), 0)
 	if err != nil {
