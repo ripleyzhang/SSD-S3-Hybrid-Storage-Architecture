@@ -2,55 +2,83 @@ package cache
 
 import (
 	"context"
-	"sort"
-	"time"
+	"io"
 )
 
-func (m *Manager) FlushFile(ctx context.Context, fileKey string, fileSize int64) error {
-	if fileSize == 0 {
-		if err := m.client.PutObject(ctx, fileKey, []byte{}); err != nil {
-			return err
+func (m *Manager) computedObjectSize(objectKey string, fallback int64) int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	objectSize := fallback
+	if objectSize < 0 {
+		objectSize = 0
+	}
+	if blocks, ok := m.fileBlocks[objectKey]; ok {
+		for idx, entry := range blocks {
+			end := idx*m.blockSize + entry.Size
+			if end > objectSize {
+				objectSize = end
+			}
 		}
-		m.rememberFileSize(fileKey, 0)
+	}
+	return objectSize
+}
+
+func (m *Manager) FlushObject(ctx context.Context, objectKey string, objectSize int64) error {
+	if !m.HasDirtyObject(objectKey) {
 		return nil
 	}
-	full := make([]byte, fileSize)
-	lastBlock := (fileSize - 1) / m.blockSize
+
+	objectSize = m.computedObjectSize(objectKey, objectSize)
+	if objectSize == 0 {
+		if err := m.client.PutObject(ctx, objectKey, []byte{}); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		if blocks, ok := m.fileBlocks[objectKey]; ok {
+			for _, entry := range blocks {
+				entry.mu.Lock()
+				entry.Dirty = false
+				entry.mu.Unlock()
+			}
+		}
+		m.mu.Unlock()
+		return nil
+	}
+
+	full := make([]byte, objectSize)
+	lastBlock := (objectSize - 1) / m.blockSize
 	for blockIndex := int64(0); blockIndex <= lastBlock; blockIndex++ {
-		entry, err := m.GetBlock(ctx, fileKey, blockIndex, fileSize)
+		entry, err := m.GetBlock(ctx, objectKey, blockIndex, objectSize)
 		if err != nil {
 			return err
 		}
-		start, end := m.blockRange(blockIndex, fileSize)
-		blockLen := end - start
-		tmp := make([]byte, blockLen)
+		start, end := m.blockRange(blockIndex, objectSize)
+		tmp := make([]byte, end-start)
 		entry.mu.RLock()
 		n, err := readBlockRange(entry.SSDPath, tmp, 0)
 		entry.mu.RUnlock()
-		if err != nil && err.Error() != "EOF" {
+		if err != nil && err != io.EOF {
 			return err
 		}
 		copy(full[start:end], tmp[:n])
 	}
-	if err := m.client.PutObject(ctx, fileKey, full); err != nil {
+
+	if err := m.client.PutObject(ctx, objectKey, full); err != nil {
 		return err
 	}
-	m.rememberFileSize(fileKey, fileSize)
+
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if blocks, ok := m.fileBlocks[fileKey]; ok {
-		indices := make([]int64, 0, len(blocks))
-		for idx := range blocks {
-			indices = append(indices, idx)
-		}
-		sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
-		for _, idx := range indices {
-			blocks[idx].mu.Lock()
-			blocks[idx].Dirty = false
-			blocks[idx].LastAccessUnix = time.Now().UnixNano()
-			blocks[idx].mu.Unlock()
-			m.persistEntry(blocks[idx])
+	if blocks, ok := m.fileBlocks[objectKey]; ok {
+		for _, entry := range blocks {
+			entry.mu.Lock()
+			entry.Dirty = false
+			entry.mu.Unlock()
 		}
 	}
+	m.mu.Unlock()
 	return nil
+}
+
+func (m *Manager) FlushFile(ctx context.Context, objectKey string, objectSize int64) error {
+	return m.FlushObject(ctx, objectKey, objectSize)
 }

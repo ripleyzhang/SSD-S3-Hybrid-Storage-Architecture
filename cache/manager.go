@@ -2,6 +2,7 @@ package cache
 
 import (
 	"container/list"
+	"container/list"
 	"context"
 	"fmt"
 	"io"
@@ -16,48 +17,76 @@ type ObjectStore interface {
 	PutObject(ctx context.Context, key string, data []byte) error
 }
 
+type flushRequest struct {
+	ctx        context.Context
+	objectKey  string
+	objectSize int64
+}
+
 type Manager struct {
 	blockSize int64
 	cacheDir  string
 	client    ObjectStore
+	blockSize int64
+	cacheDir  string
+	client    ObjectStore
 
-	mu                 sync.Mutex
-	entries            map[BlockKey]*Entry
-	fileBlocks         map[string]map[int64]*Entry
-	fileSizes          map[string]int64
-	lru                *list.List
-	cacheBytes         int64
-	maxCacheBytes      int64
-	highWatermarkBytes int64
+	mu            sync.Mutex
+	entries       map[BlockKey]*Entry
+	fileBlocks    map[string]map[int64]*Entry
+	lru           *list.List
+	capacityBytes int64
+	lowWatermark  int64
+	currentSize   int64
+	pendingFlush  map[string]int64
+	flushCh       chan flushRequest
+	stopCh        chan struct{}
+	workerWg      sync.WaitGroup
+	flushWg       sync.WaitGroup
 }
 
-const (
-	DefaultMaxCacheBytes      int64   = 256 * 1024 * 1024
-	DefaultHighWatermarkRatio float64 = 0.80
-)
-
-func NewManager(blockSize int64, cacheDir string, client ObjectStore, maxCacheBytes int64) (*Manager, error) {
+func NewManager(blockSize int64, cacheDir string, client ObjectStore, capacity int64) (*Manager, error) {
 	if err := ensureCacheDir(cacheDir); err != nil {
 		return nil, err
 	}
-	if maxCacheBytes <= 0 {
-		maxCacheBytes = DefaultMaxCacheBytes
+	if blockSize <= 0 {
+		blockSize = DefaultBlockSize
 	}
-	highWatermarkBytes := int64(float64(maxCacheBytes) * DefaultHighWatermarkRatio)
-	if highWatermarkBytes <= 0 {
-		highWatermarkBytes = maxCacheBytes
+	if capacity <= 0 {
+		capacity = 256 * 1024 * 1024
 	}
-	return &Manager{
-		blockSize:          blockSize,
-		cacheDir:           cacheDir,
-		client:             client,
-		entries:            make(map[BlockKey]*Entry),
-		fileBlocks:         make(map[string]map[int64]*Entry),
-		fileSizes:          make(map[string]int64),
-		lru:                list.New(),
-		maxCacheBytes:      maxCacheBytes,
-		highWatermarkBytes: highWatermarkBytes,
-	}, nil
+
+	m := &Manager{
+		blockSize:     blockSize,
+		cacheDir:      cacheDir,
+		client:        client,
+		entries:       make(map[BlockKey]*Entry),
+		fileBlocks:    make(map[string]map[int64]*Entry),
+		lru:           list.New(),
+		capacityBytes: capacity,
+		lowWatermark:  capacity * 8 / 10,
+		pendingFlush:  make(map[string]int64),
+		flushCh:       make(chan flushRequest, 128),
+		stopCh:        make(chan struct{}),
+	}
+	m.workerWg.Add(1)
+	go m.flushWorker()
+	return m, nil
+}
+
+func (m *Manager) Close() {
+	close(m.stopCh)
+	m.workerWg.Wait()
+}
+
+func (m *Manager) WaitForBackgroundWork() {
+	m.flushWg.Wait()
+}
+
+func (m *Manager) CacheUsageBytes() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.currentSize
 }
 
 func (m *Manager) blockRange(blockIndex int64, fileSize int64) (start int64, end int64) {
@@ -69,82 +98,170 @@ func (m *Manager) blockRange(blockIndex int64, fileSize int64) (start int64, end
 	return
 }
 
+func (m *Manager) touchEntryLocked(e *Entry) {
+	if e.lruElem != nil {
+		m.lru.MoveToFront(e.lruElem)
+		return
+	}
+	e.lruElem = m.lru.PushFront(e)
+}
+
 func (m *Manager) getEntry(key BlockKey) (*Entry, bool) {
 	m.mu.Lock()
-	// defer m.mu.Unlock()
+	defer m.mu.Unlock()
 	e, ok := m.entries[key]
 	if ok {
 		m.touchEntryLocked(e)
 	}
-	m.mu.Unlock()
-	if ok {
-		m.persistEntry(e)
-	}
 	return e, ok
 }
 
-// put new block in cache and write sidecar
-func (m *Manager) putEntry(e *Entry, fileSize int64) {
+func (m *Manager) putEntry(e *Entry) {
 	m.mu.Lock()
-	// defer m.mu.Unlock()
+	defer m.mu.Unlock()
 	m.entries[e.Key] = e
 	if _, ok := m.fileBlocks[e.Key.FileKey]; !ok {
 		m.fileBlocks[e.Key.FileKey] = make(map[int64]*Entry)
 	}
 	m.fileBlocks[e.Key.FileKey][e.Key.BlockIndex] = e
-	e.lruElem = m.lru.PushFront(e)
-	m.cacheBytes += e.Size
-	if fileSize > m.fileSizes[e.Key.FileKey] {
-		m.fileSizes[e.Key.FileKey] = fileSize
-	}
-	m.mu.Unlock()
-	m.persistEntry(e)
-}
-
-func (m *Manager) touchEntryLocked(e *Entry) {
-	if e != nil && e.lruElem != nil {
-		m.lru.MoveToFront(e.lruElem)
-		e.LastAccessUnix = time.Now().UnixNano()
-	}
-}
-
-func (m *Manager) updateEntrySize(e *Entry, newSize int64) {
-	m.mu.Lock()
-	oldSize := e.Size
-	e.Size = newSize
-	m.cacheBytes += newSize - oldSize
 	m.touchEntryLocked(e)
-	m.mu.Unlock()
-	m.persistEntry(e)
+	m.currentSize += e.Size
 }
 
-func (m *Manager) rememberFileSize(fileKey string, fileSize int64) {
+func (m *Manager) noteEntryResize(e *Entry, newSize int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if fileSize > m.fileSizes[fileKey] {
-		m.fileSizes[fileKey] = fileSize
+	if newSize <= e.Size {
+		return
+	}
+	m.currentSize += newSize - e.Size
+	e.Size = newSize
+	m.touchEntryLocked(e)
+}
+
+func (m *Manager) removeEntryLocked(e *Entry) {
+	if e.lruElem != nil {
+		m.lru.Remove(e.lruElem)
+		e.lruElem = nil
+	}
+	delete(m.entries, e.Key)
+	if blocks, ok := m.fileBlocks[e.Key.FileKey]; ok {
+		delete(blocks, e.Key.BlockIndex)
+		if len(blocks) == 0 {
+			delete(m.fileBlocks, e.Key.FileKey)
+		}
+	}
+	m.currentSize -= e.Size
+	if m.currentSize < 0 {
+		m.currentSize = 0
 	}
 }
 
-func (m *Manager) currentFileSize(fileKey string) int64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.fileSizes[fileKey]
+func (m *Manager) pickVictimLocked(cleanOnly bool, protectedKey *BlockKey) *Entry {
+	for elem := m.lru.Back(); elem != nil; elem = elem.Prev() {
+		entry, _ := elem.Value.(*Entry)
+		if entry == nil {
+			continue
+		}
+		if protectedKey != nil && entry.Key == *protectedKey {
+			continue
+		}
+		entry.mu.RLock()
+		dirty := entry.Dirty
+		entry.mu.RUnlock()
+		if cleanOnly && dirty {
+			continue
+		}
+		return entry
+	}
+	return nil
 }
 
-func (m *Manager) Stats() (cacheBytes int64, maxCacheBytes int64, blocks int) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.cacheBytes, m.maxCacheBytes, len(m.entries)
+func (m *Manager) objectSizeLocked(objectKey string) int64 {
+	var objectSize int64
+	if blocks, ok := m.fileBlocks[objectKey]; ok {
+		for idx, entry := range blocks {
+			end := idx*m.blockSize + entry.Size
+			if end > objectSize {
+				objectSize = end
+			}
+		}
+	}
+	return objectSize
 }
 
-func (m *Manager) HighWatermarkBytes() int64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.highWatermarkBytes
+func (m *Manager) ensureCapacity(ctx context.Context, protectedKey *BlockKey) error {
+	for {
+		m.mu.Lock()
+		if m.currentSize <= m.capacityBytes {
+			m.mu.Unlock()
+			return nil
+		}
+
+		victim := m.pickVictimLocked(true, protectedKey)
+		if victim != nil {
+			path := victim.SSDPath
+			m.removeEntryLocked(victim)
+			m.mu.Unlock()
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				log.Printf("failed to remove cache file %s: %v", path, err)
+			}
+			continue
+		}
+
+		victim = m.pickVictimLocked(false, protectedKey)
+		if victim == nil {
+			m.mu.Unlock()
+			return nil
+		}
+		objectKey := victim.Key.FileKey
+		objectSize := m.objectSizeLocked(objectKey)
+		m.mu.Unlock()
+
+		if err := m.FlushObject(ctx, objectKey, objectSize); err != nil {
+			return err
+		}
+
+		m.mu.Lock()
+		refreshed, ok := m.entries[victim.Key]
+		if !ok {
+			m.mu.Unlock()
+			continue
+		}
+		path := refreshed.SSDPath
+		m.removeEntryLocked(refreshed)
+		m.mu.Unlock()
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			log.Printf("failed to remove cache file %s: %v", path, err)
+		}
+
+		m.mu.Lock()
+		if m.currentSize <= m.lowWatermark {
+			m.mu.Unlock()
+			return nil
+		}
+		m.mu.Unlock()
+	}
+}
+
+func (m *Manager) flushWorker() {
+	defer m.workerWg.Done()
+	for {
+		select {
+		case req := <-m.flushCh:
+			_ = m.FlushObject(req.ctx, req.objectKey, req.objectSize)
+			m.mu.Lock()
+			delete(m.pendingFlush, req.objectKey)
+			m.mu.Unlock()
+			m.flushWg.Done()
+		case <-m.stopCh:
+			return
+		}
+	}
 }
 
 func (m *Manager) GetBlock(ctx context.Context, fileKey string, blockIndex int64, fileSize int64) (*Entry, error) {
+	key := BlockKey{FileKey: fileKey, BlockIndex: blockIndex}
 	key := BlockKey{FileKey: fileKey, BlockIndex: blockIndex}
 	if e, ok := m.getEntry(key); ok {
 		fmt.Printf("CACHE HIT: %s block=%d\n", fileKey, blockIndex)
@@ -167,7 +284,10 @@ func (m *Manager) GetBlock(ctx context.Context, fileKey string, blockIndex int64
 		return nil, err
 	}
 	e := &Entry{Key: key, SSDPath: path, Size: int64(len(data)), Dirty: false}
-	m.putEntry(e, fileSize)
+	m.putEntry(e)
+	if err := m.ensureCapacity(ctx, &e.Key); err != nil {
+		return nil, err
+	}
 	return e, nil
 }
 
@@ -182,7 +302,6 @@ func (m *Manager) ReadAt(ctx context.Context, fileKey string, fileSize int64, bu
 	if off >= fileSize {
 		return 0, io.EOF
 	}
-	m.rememberFileSize(fileKey, fileSize)
 	total := 0
 	remain := int64(len(buf))
 	for remain > 0 && off < fileSize {
@@ -210,9 +329,6 @@ func (m *Manager) ReadAt(ctx context.Context, fileKey string, fileSize int64, bu
 			break
 		}
 	}
-	if err := m.evictIfNeeded(ctx); err != nil {
-		return total, err
-	}
 	if total == 0 {
 		return 0, io.EOF
 	}
@@ -223,7 +339,6 @@ func (m *Manager) ReadAt(ctx context.Context, fileKey string, fileSize int64, bu
 func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, data []byte, off int64) (int, error) {
 	total := 0
 	remain := len(data)
-	m.rememberFileSize(fileKey, *fileSize)
 	for remain > 0 {
 		blockIndex := off / m.blockSize
 		blockOff := off % m.blockSize
@@ -235,23 +350,20 @@ func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, 
 		entry.mu.Lock()
 		prevSize := entry.Size
 		n, err := writeBlockRange(entry.SSDPath, data[total:total+canWrite], blockOff)
-		newSize := prevSize
+		var newBlockSize int64
 		if err == nil {
 			entry.Dirty = true
-			entry.LastAccessUnix = time.Now().UnixNano()
-			if candidate := blockOff + int64(n); candidate > newSize {
-				newSize = candidate
-			}
+			newBlockSize = blockOff + int64(n)
 		}
 		entry.mu.Unlock()
-		if err == nil {
-			m.persistEntry(entry)
-		}
 		if err != nil {
 			return total, err
 		}
-		if newSize > prevSize {
-			m.updateEntrySize(entry, newSize)
+		if newBlockSize > entry.Size {
+			m.noteEntryResize(entry, newBlockSize)
+		}
+		if err := m.ensureCapacity(ctx, &entry.Key); err != nil {
+			return total, err
 		}
 		total += n
 		off += int64(n)
@@ -267,101 +379,84 @@ func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, 
 	return total, nil
 }
 
-func (m *Manager) EvictFile(fileKey string) {
+func (m *Manager) HasDirtyObject(objectKey string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	blocks, ok := m.fileBlocks[fileKey]
+	blocks, ok := m.fileBlocks[objectKey]
 	if !ok {
-		return
+		return false
 	}
 	for _, entry := range blocks {
-		m.removeEntryLocked(entry)
-	}
-	delete(m.fileSizes, fileKey)
-}
-
-func (m *Manager) removeEntryLocked(entry *Entry) {
-	if entry == nil {
-		return
-	}
-	if err := os.Remove(entry.SSDPath); err != nil && !os.IsNotExist(err) {
-		log.Printf("failed to remove cache file %s: %v", entry.SSDPath, err)
-	}
-	if err := deleteSidecar(m.cacheDir, entry.Key); err != nil {
-		log.Printf("failed to remove sidecar for %v: %v", entry.Key, err)
-	}
-
-	delete(m.entries, entry.Key)
-	if blocks, ok := m.fileBlocks[entry.Key.FileKey]; ok {
-		delete(blocks, entry.Key.BlockIndex)
-		if len(blocks) == 0 {
-			delete(m.fileBlocks, entry.Key.FileKey)
-		}
-	}
-	if entry.lruElem != nil {
-		m.lru.Remove(entry.lruElem)
-		entry.lruElem = nil
-	}
-	m.cacheBytes -= entry.Size
-	if m.cacheBytes < 0 {
-		m.cacheBytes = 0
-	}
-}
-
-func (m *Manager) evictIfNeeded(ctx context.Context) error {
-	for {
-		m.mu.Lock()
-		needEvict := m.cacheBytes > m.highWatermarkBytes
-		m.mu.Unlock()
-		if !needEvict {
-			return nil
-		}
-		if err := m.evictOne(ctx); err != nil {
-			return err
-		}
-	}
-}
-
-func (m *Manager) evictOne(ctx context.Context) error {
-	var cleanCandidate *Entry
-	var dirtyCandidate *Entry
-	m.mu.Lock()
-	for elem := m.lru.Back(); elem != nil; elem = elem.Prev() {
-		entry := elem.Value.(*Entry)
 		entry.mu.RLock()
 		dirty := entry.Dirty
 		entry.mu.RUnlock()
-		if !dirty {
-			cleanCandidate = entry
-			break
-		}
-		if dirtyCandidate == nil {
-			dirtyCandidate = entry
+		if dirty {
+			return true
 		}
 	}
-	m.mu.Unlock()
-	if cleanCandidate != nil {
-		m.mu.Lock()
-		if _, ok := m.entries[cleanCandidate.Key]; ok {
-			fmt.Printf("EVICT: %s block=%d dirty=false\n", cleanCandidate.Key.FileKey, cleanCandidate.Key.BlockIndex)
-			m.removeEntryLocked(cleanCandidate)
+	return false
+}
+
+func (m *Manager) DirtyBlockCount(objectKey string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	count := 0
+	if blocks, ok := m.fileBlocks[objectKey]; ok {
+		for _, entry := range blocks {
+			entry.mu.RLock()
+			if entry.Dirty {
+				count++
+			}
+			entry.mu.RUnlock()
+		}
+	}
+	return count
+}
+
+func (m *Manager) ScheduleFlushObject(ctx context.Context, objectKey string, objectSize int64) error {
+	if !m.HasDirtyObject(objectKey) {
+		return nil
+	}
+	m.mu.Lock()
+	if size, ok := m.pendingFlush[objectKey]; ok {
+		if objectSize > size {
+			m.pendingFlush[objectKey] = objectSize
 		}
 		m.mu.Unlock()
 		return nil
 	}
-	if dirtyCandidate == nil {
+	m.pendingFlush[objectKey] = objectSize
+	m.flushWg.Add(1)
+	m.mu.Unlock()
+	select {
+	case m.flushCh <- flushRequest{ctx: ctx, objectKey: objectKey, objectSize: objectSize}:
 		return nil
+	case <-ctx.Done():
+		m.mu.Lock()
+		delete(m.pendingFlush, objectKey)
+		m.mu.Unlock()
+		m.flushWg.Done()
+		return ctx.Err()
 	}
-	fileKey := dirtyCandidate.Key.FileKey
-	fileSize := m.currentFileSize(fileKey)
-	if err := m.FlushFile(ctx, fileKey, fileSize); err != nil {
-		return err
-	}
+}
+
+func (m *Manager) EvictObject(objectKey string) {
 	m.mu.Lock()
-	if _, ok := m.entries[dirtyCandidate.Key]; ok {
-		fmt.Printf("EVICT: %s block=%d dirty=true\n", dirtyCandidate.Key.FileKey, dirtyCandidate.Key.BlockIndex)
-		m.removeEntryLocked(dirtyCandidate)
+	paths := make([]string, 0)
+	if blocks, ok := m.fileBlocks[objectKey]; ok {
+		for _, entry := range blocks {
+			paths = append(paths, entry.SSDPath)
+			m.removeEntryLocked(entry)
+		}
 	}
 	m.mu.Unlock()
-	return nil
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			log.Printf("failed to remove cache file %s: %v", path, err)
+		}
+	}
+}
+
+func (m *Manager) EvictFile(objectKey string) {
+	m.EvictObject(objectKey)
 }

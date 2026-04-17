@@ -103,7 +103,7 @@ func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrI
 		if newSize == 0 {
 			// Evict all chunks from cache and clear metadata
 			for _, chunk := range n.file.Chunks {
-				root.cache.EvictFile(chunk.S3Key)
+				root.cache.EvictObject(chunk.S3Key)
 			}
 			n.file.Chunks = make(map[int]*metadata.Chunk)
 
@@ -112,7 +112,7 @@ func (n *S3Node) Setattr(ctx context.Context, f fs.FileHandle, in *fuse.SetAttrI
 			lastIndex := int((newSize - 1) / metadata.ChunkSize)
 			for idx, chunk := range n.file.Chunks {
 				if idx > lastIndex {
-					root.cache.EvictFile(chunk.S3Key)
+					root.cache.EvictObject(chunk.S3Key)
 					delete(n.file.Chunks, idx)
 				}
 			}
@@ -511,53 +511,48 @@ func (r *S3Root) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.
 // }
 
 func (n *S3Node) Flush(ctx context.Context, f fs.FileHandle) syscall.Errno {
-	if n.file == nil {
+	if err := n.flushDirtyChunks(ctx); err != nil {
+		fmt.Printf("ERROR: Flush failed: %v\n", err)
 		return syscall.EIO
-	}
-	if n.file.IsDir {
-		return 0
-	}
-	return 0
-}
-
-// for easy testing
-func flushAllChunksForFile(ctx context.Context, cacheMgr *cache.Manager, file *metadata.Entry) error {
-	if file == nil {
-		return fmt.Errorf("nil file")
-	}
-	if file.IsDir {
-		return nil
-	}
-
-	file.Mu.RLock()
-	chunksToFlush := make([]*metadata.Chunk, 0, len(file.Chunks))
-	for _, c := range file.Chunks {
-		chunksToFlush = append(chunksToFlush, c)
-	}
-	file.Mu.RUnlock()
-
-	for _, c := range chunksToFlush {
-		if err := cacheMgr.FlushFile(ctx, c.S3Key, c.Size); err != nil {
-			return err
-		}
 	}
 	return nil
 }
 
 // Release is called when the last file descriptor is closed.
 func (n *S3Node) Release(ctx context.Context, f fs.FileHandle) syscall.Errno {
-	if n.file == nil {
-		fmt.Printf("ERROR: Release called with nil metadata entry\n")
-		return syscall.EIO
-	}
-	if n.file.IsDir {
-		return 0
-	}
-
-	root := n.Root().Operations().(*S3Root)
-	if err := flushAllChunksForFile(ctx, root.cache, n.file); err != nil {
-		fmt.Printf("ERROR: Release FlushFile failed: path=%q err=%v\n", n.file.FullPath, err)
+	if err := n.flushDirtyChunks(ctx); err != nil {
+		fmt.Printf("ERROR: Release flush failed: %v\n", err)
 		return syscall.EIO
 	}
 	return 0
+}
+
+func (n *S3Node) flushDirtyChunks(ctx context.Context) error {
+	if n.file == nil || n.file.IsDir {
+		return nil
+	}
+
+	root := n.Root().Operations().(*S3Root)
+
+	n.file.Mu.RLock()
+	chunks := make([]*metadata.Chunk, 0, len(n.file.Chunks))
+	for _, ch := range n.file.Chunks {
+		chunks = append(chunks, ch)
+	}
+	n.file.Mu.RUnlock()
+
+	for _, ch := range chunks {
+		if ch == nil {
+			continue
+		}
+
+		if !root.cache.HasDirtyObject(ch.S3Key) {
+			continue
+		}
+
+		if err := root.cache.FlushObject(ctx, ch.S3Key, ch.Size); err != nil {
+			return err
+		}
+	}
+	return nil
 }

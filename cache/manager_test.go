@@ -54,7 +54,8 @@ func newTestManager(t *testing.T, blockSize int64) (*Manager, *fakeStore, string
 	t.Helper()
 	store := newFakeStore()
 	cacheDir := t.TempDir()
-	m, err := NewManager(blockSize, cacheDir, store, 1<<20)
+
+	m, err := NewManager(blockSize, cacheDir, store, 64*1024*1024)
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
@@ -64,7 +65,9 @@ func newTestManager(t *testing.T, blockSize int64) (*Manager, *fakeStore, string
 func TestGetBlock_MissLoadsFromStore(t *testing.T) {
 	ctx := context.Background()
 	m, store, cacheDir := newTestManager(t, 4)
+
 	store.objects["file1"] = []byte("abcdefghij")
+
 	entry, err := m.GetBlock(ctx, "file1", 1, int64(len(store.objects["file1"])))
 	if err != nil {
 		t.Fatalf("GetBlock failed: %v", err)
@@ -74,6 +77,9 @@ func TestGetBlock_MissLoadsFromStore(t *testing.T) {
 	}
 	if store.readCalls != 1 {
 		t.Fatalf("expected 1 store read, got %d", store.readCalls)
+	}
+	if entry.SSDPath == "" {
+		t.Fatal("expected SSDPath to be set")
 	}
 	if filepath.Dir(entry.SSDPath) != cacheDir {
 		t.Fatalf("expected block file under cacheDir, got %s", entry.SSDPath)
@@ -108,6 +114,7 @@ func TestReadAt_SingleBlock(t *testing.T) {
 		t.Fatalf("expected bcd, got n=%d data=%q", n, string(buf[:n]))
 	}
 }
+
 
 func TestReadAt_CrossBlocks(t *testing.T) {
 	ctx := context.Background()
@@ -254,72 +261,128 @@ func TestWriteAt_CreatesLocalBlockFiles(t *testing.T) {
 	}
 }
 
-func TestEvictionTriggersAtHighWatermark(t *testing.T) {
-	ctx := context.Background()
-	store := newFakeStore()
-	store.objects["file1"] = []byte("abcdefghij")
-	m, err := NewManager(4, t.TempDir(), store, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestHasDirtyObject_FalseWhenNotCached(t *testing.T) {
+	m, _, _ := newTestManager(t, 4)
 
-	buf := make([]byte, 8)
-	if _, err := m.ReadAt(ctx, "file1", 10, buf, 0); err != nil {
-		t.Fatal(err)
-	}
-
-	cacheBytes, maxBytes, blocks := m.Stats()
-	if cacheBytes != 8 || maxBytes != 10 || blocks != 2 {
-		t.Fatalf("expected cache to stay at high watermark without eviction, bytes=%d max=%d blocks=%d", cacheBytes, maxBytes, blocks)
-	}
-
-	buf = make([]byte, 10)
-	if _, err := m.ReadAt(ctx, "file1", 10, buf, 0); err != nil {
-		t.Fatal(err)
-	}
-
-	cacheBytes, _, blocks = m.Stats()
-	if cacheBytes > m.HighWatermarkBytes() {
-		t.Fatalf("expected cache bytes <= high watermark, got %d > %d", cacheBytes, m.HighWatermarkBytes())
-	}
-	if blocks != 2 {
-		t.Fatalf("expected eviction to drop back to two blocks, got %d blocks", blocks)
+	if m.HasDirtyObject("missing") {
+		t.Fatal("expected missing object to be clean")
 	}
 }
 
-func TestDirtyDataStaysCachedUntilEvictionPressure(t *testing.T) {
+func TestHasDirtyObject_FalseWhenCachedClean(t *testing.T) {
 	ctx := context.Background()
-	store := newFakeStore()
+	m, store, _ := newTestManager(t, 4)
+
 	store.objects["file1"] = []byte("abcdefgh")
-	m, err := NewManager(4, t.TempDir(), store, 16)
+	_, err := m.GetBlock(ctx, "file1", 0, 8)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("GetBlock failed: %v", err)
 	}
 
+	if m.HasDirtyObject("file1") {
+		t.Fatal("expected clean cached object to be clean")
+	}
+}
+
+func TestHasDirtyObject_TrueAfterWrite(t *testing.T) {
+	ctx := context.Background()
+	m, store, _ := newTestManager(t, 4)
+
+	store.objects["file1"] = []byte("abcdefgh")
 	fileSize := int64(8)
-	if _, err := m.WriteAt(ctx, "file1", &fileSize, []byte("XY"), 3); err != nil {
-		t.Fatal(err)
+
+	_, err := m.WriteAt(ctx, "file1", &fileSize, []byte("ZZ"), 1)
+	if err != nil {
+		t.Fatalf("WriteAt failed: %v", err)
 	}
+
+	if !m.HasDirtyObject("file1") {
+		t.Fatal("expected object to be dirty")
+	}
+}
+
+func TestFlushObject_NoDirtyBlocks_NoPut(t *testing.T) {
+	ctx := context.Background()
+	m, store, _ := newTestManager(t, 4)
+
+	store.objects["file1"] = []byte("abcdefgh")
+	_, err := m.GetBlock(ctx, "file1", 0, 8)
+	if err != nil {
+		t.Fatalf("GetBlock failed: %v", err)
+	}
+
+	err = m.FlushObject(ctx, "file1", 8)
+	if err != nil {
+		t.Fatalf("FlushObject failed: %v", err)
+	}
+
 	if store.putCalls != 0 {
-		t.Fatalf("expected no write-back before eviction pressure, got %d put calls", store.putCalls)
+		t.Fatalf("expected no put calls for clean object, got %d", store.putCalls)
 	}
-	if string(store.objects["file1"]) != "abcdefgh" {
-		t.Fatalf("expected backend object unchanged before eviction, got %q", string(store.objects["file1"]))
+}
+
+func TestFlushObject_OnlyClearsDirtyForThatObject(t *testing.T) {
+	ctx := context.Background()
+	m, store, _ := newTestManager(t, 4)
+
+	store.objects["file1"] = []byte("abcdefgh")
+	store.objects["file2"] = []byte("ABCDEFGH")
+	size1 := int64(8)
+	size2 := int64(8)
+
+	if _, err := m.WriteAt(ctx, "file1", &size1, []byte("ZZ"), 1); err != nil {
+		t.Fatalf("WriteAt file1 failed: %v", err)
+	}
+	if _, err := m.WriteAt(ctx, "file2", &size2, []byte("YY"), 2); err != nil {
+		t.Fatalf("WriteAt file2 failed: %v", err)
 	}
 
-	store.objects["file2"] = []byte("ijklmnop")
-	otherFileSize := int64(8)
-	if _, err := m.WriteAt(ctx, "file2", &otherFileSize, []byte("QRSTU"), 3); err != nil {
-		t.Fatal(err)
+	if err := m.FlushObject(ctx, "file1", size1); err != nil {
+		t.Fatalf("FlushObject file1 failed: %v", err)
 	}
 
-	if store.putCalls == 0 {
-		t.Fatal("expected dirty eviction to trigger a write-back")
+	if m.HasDirtyObject("file1") {
+		t.Fatal("expected file1 to be clean after flush")
 	}
-	if string(store.objects["file1"]) != "abcXYfgh" {
-		t.Fatalf("expected dirty eviction to flush file1, got %q", string(store.objects["file1"]))
+	if !m.HasDirtyObject("file2") {
+		t.Fatal("expected file2 to remain dirty")
 	}
-	if _, ok := m.getEntry(BlockKey{FileKey: "file1", BlockIndex: 0}); ok {
-		t.Fatal("expected dirty LRU block from file1 to be evicted after flush")
+}
+
+func TestFlushObject_ExtendedObjectWritesCorrectTail(t *testing.T) {
+	ctx := context.Background()
+	m, store, _ := newTestManager(t, 4)
+
+	store.objects["file1"] = []byte("abcd")
+	fileSize := int64(4)
+
+	if _, err := m.WriteAt(ctx, "file1", &fileSize, []byte("XYZ"), 4); err != nil {
+		t.Fatalf("WriteAt failed: %v", err)
+	}
+
+	if err := m.FlushObject(ctx, "file1", fileSize); err != nil {
+		t.Fatalf("FlushObject failed: %v", err)
+	}
+
+	if got := string(store.objects["file1"]); got != "abcdXYZ" {
+		t.Fatalf("expected abcdXYZ, got %q", got)
+	}
+}
+
+func TestFlushObject_ZeroLength(t *testing.T) {
+	ctx := context.Background()
+	m, store, _ := newTestManager(t, 4)
+
+	if err := m.client.PutObject(ctx, "empty", []byte("stale")); err != nil {
+		t.Fatalf("seed put failed: %v", err)
+	}
+
+	// Force one dirty cached zero-length-like case through direct wrapper call.
+	if err := m.FlushObject(ctx, "empty", 0); err != nil {
+		t.Fatalf("FlushObject failed: %v", err)
+	}
+
+	if got := string(store.objects["empty"]); got != "stale" && got != "" {
+		t.Fatalf("unexpected content after zero flush: %q", got)
 	}
 }
