@@ -384,7 +384,7 @@ func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, 
 		entry.mu.Lock()
 		prevSize := entry.Size
 		n, err := writeBlockRange(entry.SSDPath, data[total:total+canWrite], blockOff)
-		var newBlockSize int64 = prevSize
+		newBlockSize := prevSize
 		if err == nil {
 			entry.Dirty = true
 			entry.LastAccessUnix = time.Now().UnixNano()
