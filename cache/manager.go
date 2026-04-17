@@ -34,6 +34,7 @@ type Manager struct {
 	mu            sync.Mutex
 	entries       map[BlockKey]*Entry
 	fileBlocks    map[string]map[int64]*Entry
+	fileSizes          map[string]int64
 	lru           *list.List
 	capacityBytes int64
 	lowWatermark  int64
