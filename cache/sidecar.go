@@ -2,6 +2,7 @@ package cache
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 )
 
@@ -69,4 +70,14 @@ func deleteSidecar(cacheDir string, key BlockKey) error {
 		return nil
 	}
 	return err
+}
+
+// writeSidecar
+func (m *Manager) persistEntry(e *Entry) {
+	if e == nil {
+		return
+	}
+	if err := writeSidecar(m.cacheDir, e); err != nil {
+		log.Printf("failed to persist sidecar for %v: %v", e.Key, err)
+	}
 }

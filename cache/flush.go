@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"sort"
+	"time"
 )
 
 func (m *Manager) FlushFile(ctx context.Context, fileKey string, fileSize int64) error {
@@ -46,7 +47,9 @@ func (m *Manager) FlushFile(ctx context.Context, fileKey string, fileSize int64)
 		for _, idx := range indices {
 			blocks[idx].mu.Lock()
 			blocks[idx].Dirty = false
+			blocks[idx].LastAccessUnix = time.Now().UnixNano()
 			blocks[idx].mu.Unlock()
+			m.persistEntry(blocks[idx])
 		}
 	}
 	return nil

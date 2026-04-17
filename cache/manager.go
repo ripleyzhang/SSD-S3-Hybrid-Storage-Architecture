@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"sync"
+	"time"
 )
 
 type ObjectStore interface {
@@ -70,17 +71,22 @@ func (m *Manager) blockRange(blockIndex int64, fileSize int64) (start int64, end
 
 func (m *Manager) getEntry(key BlockKey) (*Entry, bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	// defer m.mu.Unlock()
 	e, ok := m.entries[key]
 	if ok {
 		m.touchEntryLocked(e)
 	}
+	m.mu.Unlock()
+	if ok {
+		m.persistEntry(e)
+	}
 	return e, ok
 }
 
+// put new block in cache and write sidecar
 func (m *Manager) putEntry(e *Entry, fileSize int64) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	// defer m.mu.Unlock()
 	m.entries[e.Key] = e
 	if _, ok := m.fileBlocks[e.Key.FileKey]; !ok {
 		m.fileBlocks[e.Key.FileKey] = make(map[int64]*Entry)
@@ -91,21 +97,25 @@ func (m *Manager) putEntry(e *Entry, fileSize int64) {
 	if fileSize > m.fileSizes[e.Key.FileKey] {
 		m.fileSizes[e.Key.FileKey] = fileSize
 	}
+	m.mu.Unlock()
+	m.persistEntry(e)
 }
 
 func (m *Manager) touchEntryLocked(e *Entry) {
 	if e != nil && e.lruElem != nil {
 		m.lru.MoveToFront(e.lruElem)
+		e.LastAccessUnix = time.Now().UnixNano()
 	}
 }
 
 func (m *Manager) updateEntrySize(e *Entry, newSize int64) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	oldSize := e.Size
 	e.Size = newSize
 	m.cacheBytes += newSize - oldSize
 	m.touchEntryLocked(e)
+	m.mu.Unlock()
+	m.persistEntry(e)
 }
 
 func (m *Manager) rememberFileSize(fileKey string, fileSize int64) {
@@ -209,6 +219,7 @@ func (m *Manager) ReadAt(ctx context.Context, fileKey string, fileSize int64, bu
 	return total, nil
 }
 
+// dirty then modify sidecar
 func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, data []byte, off int64) (int, error) {
 	total := 0
 	remain := len(data)
@@ -227,11 +238,15 @@ func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, 
 		newSize := prevSize
 		if err == nil {
 			entry.Dirty = true
+			entry.LastAccessUnix = time.Now().UnixNano()
 			if candidate := blockOff + int64(n); candidate > newSize {
 				newSize = candidate
 			}
 		}
 		entry.mu.Unlock()
+		if err == nil {
+			m.persistEntry(entry)
+		}
 		if err != nil {
 			return total, err
 		}
@@ -272,6 +287,10 @@ func (m *Manager) removeEntryLocked(entry *Entry) {
 	if err := os.Remove(entry.SSDPath); err != nil && !os.IsNotExist(err) {
 		log.Printf("failed to remove cache file %s: %v", entry.SSDPath, err)
 	}
+	if err := deleteSidecar(m.cacheDir, entry.Key); err != nil {
+		log.Printf("failed to remove sidecar for %v: %v", entry.Key, err)
+	}
+
 	delete(m.entries, entry.Key)
 	if blocks, ok := m.fileBlocks[entry.Key.FileKey]; ok {
 		delete(blocks, entry.Key.BlockIndex)
