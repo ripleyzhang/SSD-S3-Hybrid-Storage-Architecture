@@ -23,18 +23,18 @@ func (f *fakeCacheFlusher) HasDirtyObject(key string) bool {
 	return f.dirty[key]
 }
 
-func (f *fakeCacheFlusher) FlushObject(ctx context.Context, key string, size int64) error {
-	if err, ok := f.flushError[key]; ok {
-		return err
-	}
-	f.flushed = append(f.flushed, flushCall{key: key, size: size})
-	f.dirty[key] = false
-	return nil
+func (f *fakeCacheFlusher) ScheduleFlushObject(ctx context.Context, key string, size int64) error {
+    if err, ok := f.flushError[key]; ok {
+        return err
+    }
+    f.flushed = append(f.flushed, flushCall{key: key, size: size})
+    f.dirty[key] = false
+    return nil
 }
 
-func flushDirtyChunksForTest(ctx context.Context, file *metadata.Entry, mgr interface {
+func scheduleDirtyChunksForTest(ctx context.Context, file *metadata.Entry, mgr interface {
 	HasDirtyObject(string) bool
-	FlushObject(context.Context, string, int64) error
+	ScheduleFlushObject(context.Context, string, int64) error
 }) error {
 	if file == nil || file.IsDir {
 		return nil
@@ -54,7 +54,7 @@ func flushDirtyChunksForTest(ctx context.Context, file *metadata.Entry, mgr inte
 		if !mgr.HasDirtyObject(ch.S3Key) {
 			continue
 		}
-		if err := mgr.FlushObject(ctx, ch.S3Key, ch.Size); err != nil {
+		if err := mgr.ScheduleFlushObject(ctx, ch.S3Key, ch.Size); err != nil {
 			return err
 		}
 	}
@@ -82,8 +82,8 @@ func TestFlushDirtyChunks_OnlyFlushesDirtyChunkObjects(t *testing.T) {
 		flushError: map[string]error{},
 	}
 
-	if err := flushDirtyChunksForTest(ctx, file, fake); err != nil {
-		t.Fatalf("flushDirtyChunksForTest failed: %v", err)
+	if err := scheduleDirtyChunksForTest(ctx, file, fake); err != nil {
+		t.Fatalf("scheduleDirtyChunksForTest failed: %v", err)
 	}
 
 	if len(fake.flushed) != 1 {
@@ -115,8 +115,8 @@ func TestFlushDirtyChunks_PreservesChunkSizes(t *testing.T) {
 		flushError: map[string]error{},
 	}
 
-	if err := flushDirtyChunksForTest(ctx, file, fake); err != nil {
-		t.Fatalf("flushDirtyChunksForTest failed: %v", err)
+	if err := scheduleDirtyChunksForTest(ctx, file, fake); err != nil {
+		t.Fatalf("scheduleDirtyChunksForTest failed: %v", err)
 	}
 
 	if len(fake.flushed) != 2 {
@@ -151,7 +151,7 @@ func TestFlushDirtyChunks_NoChunks_NoError(t *testing.T) {
 		flushError: map[string]error{},
 	}
 
-	if err := flushDirtyChunksForTest(ctx, file, fake); err != nil {
+	if err := scheduleDirtyChunksForTest(ctx, file, fake); err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
 
@@ -181,7 +181,7 @@ func TestFlushDirtyChunks_PropagatesFlushError(t *testing.T) {
 		},
 	}
 
-	err := flushDirtyChunksForTest(ctx, file, fake)
+	err := scheduleDirtyChunksForTest(ctx, file, fake)
 	if err == nil {
 		t.Fatal("expected flush error")
 	}

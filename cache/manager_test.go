@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fakeStore struct {
@@ -14,6 +15,102 @@ type fakeStore struct {
 	objects   map[string][]byte
 	readCalls int
 	putCalls  int
+}
+
+type blockingStore struct {
+	mu         sync.Mutex
+	objects    map[string][]byte
+	readCalls  int
+	putCalls   int
+	putStarted chan struct{}
+	releasePut chan struct{}
+	startOnce  sync.Once
+}
+
+func (f *blockingStore) ReadInRange(ctx context.Context, key string, start, end int64) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.readCalls++
+
+	data, ok := f.objects[key]
+	if !ok {
+		return nil, errors.New("object not found")
+	}
+	if start > int64(len(data)) {
+		return []byte{}, nil
+	}
+	if end > int64(len(data)) {
+		end = int64(len(data))
+	}
+	if start > end {
+		return nil, errors.New("invalid range")
+	}
+
+	out := make([]byte, end-start)
+	copy(out, data[start:end])
+	return out, nil
+}
+
+func (f *blockingStore) PutObject(ctx context.Context, key string, data []byte) error {
+	f.startOnce.Do(func() { close(f.putStarted) })
+
+	<-f.releasePut // block until test allows
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.putCalls++
+	buf := make([]byte, len(data))
+	copy(buf, data)
+	f.objects[key] = buf
+	return nil
+}
+
+func newFakeStore() *fakeStore {
+	return &fakeStore{
+		objects: make(map[string][]byte),
+	}
+}
+
+func (f *blockingStore) ReadInRange(ctx context.Context, key string, start, end int64) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.readCalls++
+
+	data, ok := f.objects[key]
+	if !ok {
+		return nil, errors.New("object not found")
+	}
+	if start > int64(len(data)) {
+		return []byte{}, nil
+	}
+	if end > int64(len(data)) {
+		end = int64(len(data))
+	}
+	if start > end {
+		return nil, errors.New("invalid range")
+	}
+
+	out := make([]byte, end-start)
+	copy(out, data[start:end])
+	return out, nil
+}
+
+func (f *blockingStore) PutObject(ctx context.Context, key string, data []byte) error {
+	f.startOnce.Do(func() { close(f.putStarted) })
+
+	<-f.releasePut // block until test allows
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	f.putCalls++
+	buf := make([]byte, len(data))
+	copy(buf, data)
+	f.objects[key] = buf
+	return nil
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{objects: make(map[string][]byte)} }
@@ -56,6 +153,19 @@ func newTestManager(t *testing.T, blockSize int64) (*Manager, *fakeStore, string
 	cacheDir := t.TempDir()
 
 	m, err := NewManager(blockSize, cacheDir, store, 64*1024*1024)
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+	return m, store, cacheDir
+}
+
+func newCapacityTestManager(t *testing.T, blockSize int64, capacity int64) (*Manager, *fakeStore, string) {
+	t.Helper()
+
+	store := newFakeStore()
+	cacheDir := t.TempDir()
+
+	m, err := NewManager(blockSize, cacheDir, store, capacity)
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
@@ -384,5 +494,249 @@ func TestFlushObject_ZeroLength(t *testing.T) {
 
 	if got := string(store.objects["empty"]); got != "stale" && got != "" {
 		t.Fatalf("unexpected content after zero flush: %q", got)
+	}
+}
+
+
+func TestScheduleFlushObject_AsynchronouslyWritesBack13Blocks(t *testing.T) {
+	ctx := context.Background()
+
+	store := &blockingStore{
+		objects:    map[string][]byte{"file13": []byte{}},
+		putStarted: make(chan struct{}),
+		releasePut: make(chan struct{}),
+	}
+
+	cacheDir := t.TempDir()
+
+	m, err := NewManager(4, cacheDir, store, 64*1024*1024)
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+	defer m.Close()
+
+	// 13 blocks * 4 bytes = 52 bytes
+	payload := []byte("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	payload = payload[:13*4]
+
+	fileSize := int64(0)
+
+	n, err := m.WriteAt(ctx, "file13", &fileSize, payload, 0)
+	if err != nil {
+		t.Fatalf("WriteAt failed: %v", err)
+	}
+	if n != len(payload) {
+		t.Fatalf("expected %d bytes written, got %d", len(payload), n)
+	}
+
+	if m.DirtyBlockCount("file13") != 13 {
+		t.Fatalf("expected 13 dirty blocks, got %d", m.DirtyBlockCount("file13"))
+	}
+
+	start := time.Now()
+	err = m.ScheduleFlushObject(ctx, "file13", fileSize)
+	if err != nil {
+		t.Fatalf("ScheduleFlushObject failed: %v", err)
+	}
+
+	// ✅ proves async: should return immediately
+	if time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("ScheduleFlushObject blocked; expected async")
+	}
+
+	// wait until background worker starts upload
+	select {
+	case <-store.putStarted:
+	case <-time.After(1 * time.Second):
+		t.Fatal("background flush never started")
+	}
+
+	store.mu.Lock()
+	if store.putCalls != 0 {
+		store.mu.Unlock()
+		t.Fatalf("PutObject should still be blocked")
+	}
+	store.mu.Unlock()
+
+	// allow upload to complete
+	close(store.releasePut)
+	m.WaitForBackgroundWork()
+
+	store.mu.Lock()
+	defer store.mu.Unlock()
+
+	if store.putCalls != 1 {
+		t.Fatalf("expected 1 PutObject, got %d", store.putCalls)
+	}
+
+	if string(store.objects["file13"]) != string(payload) {
+		t.Fatalf("data mismatch after flush")
+	}
+
+	if m.HasDirtyObject("file13") {
+		t.Fatal("object should be clean after flush")
+	}
+}
+
+
+func TestEviction_HappensWhenCacheExceedsCapacity(t *testing.T) {
+	ctx := context.Background()
+	m, store, _ := newCapacityTestManager(t, 4, 8) // only 2 blocks fit
+
+	store.objects["fileA"] = []byte("AAAA")
+	store.objects["fileB"] = []byte("BBBB")
+	store.objects["fileC"] = []byte("CCCC")
+
+	if _, err := m.GetBlock(ctx, "fileA", 0, 4); err != nil {
+		t.Fatalf("GetBlock fileA failed: %v", err)
+	}
+	if _, err := m.GetBlock(ctx, "fileB", 0, 4); err != nil {
+		t.Fatalf("GetBlock fileB failed: %v", err)
+	}
+
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileA", BlockIndex: 0}); !ok {
+		t.Fatal("expected fileA block cached")
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileB", BlockIndex: 0}); !ok {
+		t.Fatal("expected fileB block cached")
+	}
+	if got := m.CacheUsageBytes(); got != 8 {
+		t.Fatalf("expected cache usage 8, got %d", got)
+	}
+
+	// Third block pushes cache over capacity, so one clean LRU block should be evicted.
+	if _, err := m.GetBlock(ctx, "fileC", 0, 4); err != nil {
+		t.Fatalf("GetBlock fileC failed: %v", err)
+	}
+
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileA", BlockIndex: 0}); ok {
+		t.Fatal("expected fileA block to be evicted")
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileB", BlockIndex: 0}); !ok {
+		t.Fatal("expected fileB block to remain cached")
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileC", BlockIndex: 0}); !ok {
+		t.Fatal("expected fileC block to remain cached")
+	}
+	if got := m.CacheUsageBytes(); got != 8 {
+		t.Fatalf("expected cache usage back to 8 after eviction, got %d", got)
+	}
+}
+
+func TestEviction_UsesLRUBehavior(t *testing.T) {
+	ctx := context.Background()
+	m, store, _ := newCapacityTestManager(t, 4, 8) // only 2 blocks fit
+
+	store.objects["fileA"] = []byte("AAAA")
+	store.objects["fileB"] = []byte("BBBB")
+	store.objects["fileC"] = []byte("CCCC")
+
+	if _, err := m.GetBlock(ctx, "fileA", 0, 4); err != nil {
+		t.Fatalf("GetBlock fileA failed: %v", err)
+	}
+	if _, err := m.GetBlock(ctx, "fileB", 0, 4); err != nil {
+		t.Fatalf("GetBlock fileB failed: %v", err)
+	}
+
+	// Touch fileA again so fileB becomes the LRU victim.
+	if _, err := m.GetBlock(ctx, "fileA", 0, 4); err != nil {
+		t.Fatalf("second GetBlock fileA failed: %v", err)
+	}
+
+	if _, err := m.GetBlock(ctx, "fileC", 0, 4); err != nil {
+		t.Fatalf("GetBlock fileC failed: %v", err)
+	}
+
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileB", BlockIndex: 0}); ok {
+		t.Fatal("expected fileB block to be evicted as LRU")
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileA", BlockIndex: 0}); !ok {
+		t.Fatal("expected fileA block to remain cached as MRU")
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileC", BlockIndex: 0}); !ok {
+		t.Fatal("expected fileC block to remain cached")
+	}
+}
+
+func TestEviction_FlushesDirtyBlockBeforeEviction(t *testing.T) {
+	ctx := context.Background()
+	m, store, _ := newCapacityTestManager(t, 4, 8) // only 2 blocks fit
+
+	store.objects["fileA"] = []byte("AAAA")
+	store.objects["fileB"] = []byte("BBBB")
+	store.objects["fileC"] = []byte("CCCC")
+
+	sizeA := int64(4)
+	sizeB := int64(4)
+
+	// Make both resident blocks dirty so clean-first eviction cannot apply.
+	if _, err := m.WriteAt(ctx, "fileA", &sizeA, []byte("ZZZZ"), 0); err != nil {
+		t.Fatalf("WriteAt fileA failed: %v", err)
+	}
+	if _, err := m.WriteAt(ctx, "fileB", &sizeB, []byte("YYYY"), 0); err != nil {
+		t.Fatalf("WriteAt fileB failed: %v", err)
+	}
+
+	if !m.HasDirtyObject("fileA") {
+		t.Fatal("expected fileA to be dirty")
+	}
+	if !m.HasDirtyObject("fileB") {
+		t.Fatal("expected fileB to be dirty")
+	}
+
+	// Loading fileC forces eviction. Since all existing victims are dirty,
+	// manager must flush one before removing it.
+	if _, err := m.GetBlock(ctx, "fileC", 0, 4); err != nil {
+		t.Fatalf("GetBlock fileC failed: %v", err)
+	}
+
+	if store.putCalls == 0 {
+		t.Fatal("expected at least one PutObject call before dirty eviction")
+	}
+	if got := string(store.objects["fileA"]); got != "ZZZZ" {
+		t.Fatalf("expected dirty victim fileA to be flushed as ZZZZ, got %q", got)
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileA", BlockIndex: 0}); ok {
+		t.Fatal("expected flushed dirty victim fileA to be evicted from cache")
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileC", BlockIndex: 0}); !ok {
+		t.Fatal("expected new fileC block to remain cached")
+	}
+}
+
+func TestEviction_PrefersCleanBlockOverDirtyBlock(t *testing.T) {
+	ctx := context.Background()
+	m, store, _ := newCapacityTestManager(t, 4, 8) // only 2 blocks fit
+
+	store.objects["fileA"] = []byte("AAAA")
+	store.objects["fileB"] = []byte("BBBB")
+	store.objects["fileC"] = []byte("CCCC")
+
+	sizeA := int64(4)
+
+	// fileA becomes dirty, fileB stays clean.
+	if _, err := m.WriteAt(ctx, "fileA", &sizeA, []byte("ZZZZ"), 0); err != nil {
+		t.Fatalf("WriteAt fileA failed: %v", err)
+	}
+	if _, err := m.GetBlock(ctx, "fileB", 0, 4); err != nil {
+		t.Fatalf("GetBlock fileB failed: %v", err)
+	}
+
+	if _, err := m.GetBlock(ctx, "fileC", 0, 4); err != nil {
+		t.Fatalf("GetBlock fileC failed: %v", err)
+	}
+
+	// Clean block fileB should be evicted first; dirty fileA should stay cached.
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileB", BlockIndex: 0}); ok {
+		t.Fatal("expected clean fileB block to be evicted first")
+	}
+	if _, ok := m.getEntry(BlockKey{FileKey: "fileA", BlockIndex: 0}); !ok {
+		t.Fatal("expected dirty fileA block to remain cached")
+	}
+	if store.putCalls != 0 {
+		t.Fatalf("expected no PutObject calls when a clean victim exists, got %d", store.putCalls)
+	}
+	if !m.HasDirtyObject("fileA") {
+		t.Fatal("expected dirty fileA to still be dirty and cached")
 	}
 }

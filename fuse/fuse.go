@@ -51,7 +51,11 @@ var _ fs.NodeMkdirer = (*S3Root)(nil)
 // Format: {fullPath}/{chunkIndex}
 // PutObject will overwrite the same key on each flush, no GC needed.
 func chunkS3Key(fullPath string, index int) string {
-	return fmt.Sprintf("%s/%d", fullPath, index)
+	key := fullPath
+	if len(key) > 0 && key[0] == '/' {
+		key = key[1:]
+	}
+	return fmt.Sprintf("%s/%d", key, index)
 }
 
 // Build metadata tree and map into FUSE inode tree.
@@ -550,7 +554,7 @@ func (n *S3Node) flushDirtyChunks(ctx context.Context) error {
 			continue
 		}
 
-		if err := root.cache.FlushObject(ctx, ch.S3Key, ch.Size); err != nil {
+		if err := root.cache.ScheduleFlushObject(ctx, ch.S3Key, ch.Size); err != nil {
 			return err
 		}
 	}
