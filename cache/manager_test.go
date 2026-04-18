@@ -497,7 +497,7 @@ func TestScheduleFlushObject_AsynchronouslyWritesBack13Blocks(t *testing.T) {
 		t.Fatalf("ScheduleFlushObject failed: %v", err)
 	}
 
-	// ✅ proves async: should return immediately
+	// proves async: should return immediately
 	if time.Since(start) > 100*time.Millisecond {
 		t.Fatalf("ScheduleFlushObject blocked; expected async")
 	}
