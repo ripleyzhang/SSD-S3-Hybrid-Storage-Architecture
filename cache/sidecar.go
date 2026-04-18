@@ -1,9 +1,7 @@
 package cache
 
-<<<<<<< HEAD
 import (
 	"encoding/json"
-	"log"
 	"log"
 	"os"
 )
@@ -14,14 +12,6 @@ type PersistedBlockMeta struct {
 	Size           int64  `json:"size"`                  // valid data size
 	Dirty          bool   `json:"dirty"`                 // if flush to S3
 	LastAccessUnix int64  `json:"last_access_unix_nano"` // recent access time
-=======
-type PersistedBlockMeta struct {
-	FileKey        string `json:"file_key"`
-	BlockIndex     int64  `json:"block_index"`
-	Size           int64  `json:"size"`
-	Dirty          bool   `json:"dirty"`
-	LastAccessUnix int64  `json:"last_access_unix_nano"`
->>>>>>> cd11fa6 (Add sidecar in consistency branch)
 }
 
 func entryToPersistedMeta(e *Entry) PersistedBlockMeta {
