@@ -519,7 +519,7 @@ func (n *S3Node) Flush(ctx context.Context, f fs.FileHandle) syscall.Errno {
 		fmt.Printf("ERROR: Flush failed: %v\n", err)
 		return syscall.EIO
 	}
-	return nil
+	return 0
 }
 
 // Release is called when the last file descriptor is closed.

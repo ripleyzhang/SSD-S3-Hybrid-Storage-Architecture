@@ -2,7 +2,6 @@ package cache
 
 import (
 	"container/list"
-	"container/list"
 	"context"
 	"fmt"
 	"io"
@@ -24,9 +23,6 @@ type flushRequest struct {
 }
 
 type Manager struct {
-	blockSize int64
-	cacheDir  string
-	client    ObjectStore
 	blockSize int64
 	cacheDir  string
 	client    ObjectStore
@@ -288,7 +284,6 @@ func (m *Manager) flushWorker() {
 }
 
 func (m *Manager) GetBlock(ctx context.Context, fileKey string, blockIndex int64, fileSize int64) (*Entry, error) {
-	key := BlockKey{FileKey: fileKey, BlockIndex: blockIndex}
 	key := BlockKey{FileKey: fileKey, BlockIndex: blockIndex}
 	if e, ok := m.getEntry(key); ok {
 		fmt.Printf("CACHE HIT: %s block=%d\n", fileKey, blockIndex)

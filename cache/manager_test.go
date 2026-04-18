@@ -73,48 +73,6 @@ func newFakeStore() *fakeStore {
 	}
 }
 
-func (f *blockingStore) ReadInRange(ctx context.Context, key string, start, end int64) ([]byte, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.readCalls++
-
-	data, ok := f.objects[key]
-	if !ok {
-		return nil, errors.New("object not found")
-	}
-	if start > int64(len(data)) {
-		return []byte{}, nil
-	}
-	if end > int64(len(data)) {
-		end = int64(len(data))
-	}
-	if start > end {
-		return nil, errors.New("invalid range")
-	}
-
-	out := make([]byte, end-start)
-	copy(out, data[start:end])
-	return out, nil
-}
-
-func (f *blockingStore) PutObject(ctx context.Context, key string, data []byte) error {
-	f.startOnce.Do(func() { close(f.putStarted) })
-
-	<-f.releasePut // block until test allows
-
-	f.mu.Lock()
-	defer f.mu.Unlock()
-
-	f.putCalls++
-	buf := make([]byte, len(data))
-	copy(buf, data)
-	f.objects[key] = buf
-	return nil
-}
-
-func newFakeStore() *fakeStore { return &fakeStore{objects: make(map[string][]byte)} }
-
 func (f *fakeStore) ReadInRange(ctx context.Context, key string, start, end int64) ([]byte, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

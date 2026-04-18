@@ -39,13 +39,6 @@ type Snapshot struct {
 	CreatedAtUnix int64
 }
 
-type Chunk struct {
-	Index     int
-	S3Key     string
-	Size      int64
-	Timestamp int64
-}
-
 func newDirectory(inode uint64, name string, parent *Entry) *Entry {
 	fullPath := name
 	if parent != nil && parent.FullPath != "" {
@@ -90,72 +83,6 @@ func newFile(inode uint64, name string, parent *Entry) *Entry {
 		Snapshots:      make(map[string]*Snapshot),
 		Parent:         parent,
 	}
-}
-
-// create snapshot
-func (e *Entry) CreateSnapshot(snapshotID string) error {
-	e.Mu.Lock()
-	defer e.Mu.Unlock()
-
-	if e.IsDir {
-		return fmt.Errorf("cannot create snapshot for directory: %s", e.FullPath)
-	}
-
-	if _, exists := e.Snapshots[snapshotID]; exists {
-		return fmt.Errorf("snapshot %q already exists for file %s", snapshotID, e.FullPath)
-	}
-
-	snapChunks := cloneChunkMap(e.Chunks)
-
-	for _, chunk := range snapChunks {
-		chunk.RefCount++
-	}
-
-	e.Snapshots[snapshotID] = &Snapshot{
-		ID:            snapshotID,
-		FileVersion:   e.CurrentVersion,
-		Size:          e.Size,
-		Chunks:        snapChunks,
-		CreatedAtUnix: time.Now().Unix(),
-	}
-	return nil
-}
-
-// Lookup Snapshot
-func (e *Entry) GetSnapshot(snapshotID string) (*Snapshot, error) {
-	e.Mu.RLock()
-	defer e.Mu.RUnlock()
-
-	if e.IsDir {
-		return nil, fmt.Errorf("directory does not have snapshots: %s", e.FullPath)
-	}
-
-	snap, ok := e.Snapshots[snapshotID]
-	if !ok {
-		return nil, fmt.Errorf("snapshot %q not found for file %s", snapshotID, e.FullPath)
-	}
-	return snap, nil
-}
-
-func (e *Entry) DeleteSnapshot(snapshotID string) error {
-	e.Mu.Lock()
-	defer e.Mu.Unlock()
-
-	if e.IsDir {
-		return fmt.Errorf("directory does not have snapshots: %s", e.FullPath)
-	}
-
-	snap, ok := e.Snapshots[snapshotID]
-	if !ok {
-		return fmt.Errorf("snapshot %q not found for file %s", snapshotID, e.FullPath)
-	}
-
-	for _, chunk := range snap.Chunks {
-		chunk.RefCount--
-	}
-
-	delete(e.Snapshots, snapshotID)
-	return nil
 }
 
 // create snapshot
