@@ -414,6 +414,10 @@ func (m *Manager) WriteAt(ctx context.Context, fileKey string, fileSize *int64, 
 		*fileSize = off
 	}
 
+	if err := m.ensureCapacity(ctx, nil); err != nil {
+    	return total, err
+	}
+
 	return total, nil
 }
 

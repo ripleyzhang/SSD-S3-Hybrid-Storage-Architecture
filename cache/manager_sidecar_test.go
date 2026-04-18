@@ -6,13 +6,13 @@ import (
 	"testing"
 )
 
-
 func TestPutEntryCreatesSidecar(t *testing.T) {
 	cacheDir := t.TempDir()
 	m, err := NewManager(4, cacheDir, &fakeStore{}, 1024)
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
+	defer m.Close()
 
 	key := BlockKey{FileKey: "/foo.txt/0", BlockIndex: 0}
 	e := &Entry{
@@ -23,7 +23,7 @@ func TestPutEntryCreatesSidecar(t *testing.T) {
 		LastAccessUnix: 111,
 	}
 
-	m.putEntry(e, 4)
+	m.putEntry(e)
 
 	if _, err := os.Stat(blockMetaPath(cacheDir, key)); err != nil {
 		t.Fatalf("sidecar not created: %v", err)
@@ -36,6 +36,7 @@ func TestGetEntryUpdatesLastAccess(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
+	defer m.Close()
 
 	key := BlockKey{FileKey: "/foo.txt/0", BlockIndex: 0}
 	e := &Entry{
@@ -46,7 +47,7 @@ func TestGetEntryUpdatesLastAccess(t *testing.T) {
 		LastAccessUnix: 1,
 	}
 
-	m.putEntry(e, 4)
+	m.putEntry(e)
 
 	old := e.LastAccessUnix
 	_, ok := m.getEntry(key)
@@ -73,9 +74,11 @@ func TestWriteAtMarksDirtyAndPersists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
+	defer m.Close()
 
 	ctx := context.Background()
-	fileSize := int64(0) 
+	fileSize := int64(0)
+
 	n, err := m.WriteAt(ctx, "/foo.txt/0", &fileSize, []byte("XY"), 0)
 	if err != nil {
 		t.Fatalf("WriteAt failed: %v", err)
@@ -115,6 +118,7 @@ func TestWriteAtPersistsDirtyBeforeFlush(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
+	defer m.Close()
 
 	fileSize := int64(4)
 	_, err = m.WriteAt(context.Background(), "file1", &fileSize, []byte("XY"), 0)
@@ -146,6 +150,7 @@ func TestWriteThenFlushChangesDirtyTrueToFalse(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
+	defer m.Close()
 
 	ctx := context.Background()
 	fileSize := int64(4)
@@ -181,10 +186,12 @@ func TestWriteThenFlushChangesDirtyTrueToFalse(t *testing.T) {
 func TestFlushFileClearsDirtyAndPersists(t *testing.T) {
 	cacheDir := t.TempDir()
 	store := newFakeStore()
+
 	m, err := NewManager(4, cacheDir, store, 1024)
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
+	defer m.Close()
 
 	ctx := context.Background()
 	fileSize := int64(0)
@@ -223,6 +230,7 @@ func TestRemoveEntryDeletesSidecar(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
 	}
+	defer m.Close()
 
 	key := BlockKey{FileKey: "/foo.txt/0", BlockIndex: 0}
 	e := &Entry{
@@ -236,7 +244,7 @@ func TestRemoveEntryDeletesSidecar(t *testing.T) {
 	if err := os.WriteFile(e.SSDPath, []byte("ABCD"), 0o644); err != nil {
 		t.Fatalf("failed to create block file: %v", err)
 	}
-	m.putEntry(e, 4)
+	m.putEntry(e)
 
 	if _, err := os.Stat(blockMetaPath(cacheDir, key)); err != nil {
 		t.Fatalf("sidecar should exist before removal: %v", err)
