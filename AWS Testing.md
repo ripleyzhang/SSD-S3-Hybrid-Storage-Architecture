@@ -101,3 +101,11 @@ cat /tmp/s3_cache/*meta.json
 ls /tmp/myfs
 ```
 
+Unmount
+```bash
+fusermount3 -u /tmp/myfs
+```
+
+signin.aws.amazon.com
+RootUserEmail: <USER_EMAIL>
+PWD: <PWD>
