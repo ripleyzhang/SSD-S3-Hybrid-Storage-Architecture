@@ -407,41 +407,60 @@ func (n *S3Node) Write(ctx context.Context, fh fs.FileHandle, data []byte, off i
 		index := int(currOff / metadata.ChunkSize)
 		innerOff := currOff % metadata.ChunkSize
 		canWriteInChunk := int64(metadata.ChunkSize) - innerOff
+		
 		toWrite := int64(remaining)
 		if toWrite > canWriteInChunk {
 			toWrite = canWriteInChunk
 		}
 
-		// Fixed S3 key for this chunk — same key every time, overwritten on flush
-		s3Key := chunkS3Key(n.file.FullPath, index)
-
-		// Get current chunk size for cache.WriteAt
-		n.file.Mu.RLock()
-		chunk, exists := n.file.Chunks[index]
-		var chunkSize int64
-		if exists {
-			chunkSize = chunk.Size
+		// Resolve the logical chunk to a writable chunk.
+		// If this chunk is shared by a snapshot, this call performs COW.
+		writableChunk := n.file.CreateOrGetWritableChunk(index)
+		if writableChunk == nil {
+			fmt.Printf("ERROR: Write failed to allocate writable chunk: path=%q index=%d\n", n.file.FullPath, index)
+			return uint32(totalWritten), syscall.EIO
 		}
-		n.file.Mu.RUnlock()
+
+		// Ensure the writable chunk has a versioned physical object key.
+		// Do NOT use the old fixed "{fullPath}/{chunkIndex}" key anymore.
+		if writableChunk.S3Key == "" {
+			writableChunk.S3Key = metadata.MakeChunkObjectKey(
+				n.file.FullPath,
+				index,
+				writableChunk.Version,
+			)
+		}
+
+		chunkSize := writableChunk.Size
 		ts := time.Now().UnixNano()
-		nWritten, err := root.cache.WriteAt(ctx, s3Key, &chunkSize, data[totalWritten:totalWritten+int(toWrite)], innerOff)
+
+		// Write into SSD cache under this chunk's own object key.
+		nWritten, err := root.cache.WriteAt(
+			ctx,
+			writableChunk.S3Key,
+			&chunkSize,
+			data[totalWritten:totalWritten+int(toWrite)],
+			innerOff,
+		)
 		if err != nil {
-			fmt.Printf("ERROR: Write WriteAt failed: key=%q err=%v\n", s3Key, err)
+			fmt.Printf("ERROR: Write WriteAt failed: key=%q err=%v\n", writableChunk.S3Key, err)
 			return uint32(totalWritten), syscall.EIO
 		}
 
-		// ts=0 is fine here: no versioning needed with fixed keys
-		if err := root.tree.AddChunk(n.file.FullPath, index, s3Key, chunkSize, ts); err != nil {
-			fmt.Printf("ERROR: Write AddChunk failed: path=%q err=%v\n", n.file.FullPath, err)
-			return uint32(totalWritten), syscall.EIO
-		}
+		// Update the chunk metadata in place.
+		// Avoid root.tree.AddChunk(...), because that would replace the chunk
+		// object and lose the COW/versioning semantics.
+		n.file.Mu.Lock()
+		writableChunk.Size = chunkSize
+		writableChunk.Timestamp = ts
+		n.file.Mu.Unlock()
 
 		totalWritten += nWritten
 		currOff += int64(nWritten)
 		remaining -= nWritten
 	}
 
-	// Update file size if we wrote past the current end
+	// Update apparent file size.
 	n.file.Mu.Lock()
 	if currOff > n.file.Size {
 		n.file.Size = currOff
