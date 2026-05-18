@@ -1,19 +1,24 @@
 ## AWS Testing
+
 ### Configure AWS Client
+
 ```bash
 % apt install awscli
 ```
+
 ```bash
 % aws configure
-AWS Access Key ID [None]: <REMOVED_AWS_ACCESS_KEY_ID>
-AWS Secret Access Key [None]: <REMOVED_AWS_SECRET_ACCESS_KEY>
-Default region name [None]: us-east-2
+AWS Access Key ID [None]: <YOUR_<REMOVED_AWS_ACCESS_KEY_ID>>
+AWS Secret Access Key [None]: <YOUR_<REMOVED_AWS_SECRET_ACCESS_KEY>>
+Default region name [None]: <YOUR_AWS_REGION_NAME>
 Default output format [None]: JSON
 ```
+
 ```bash
 % aws s3 ls
 2026-03-24 23:27:52 ssd-s3-hybrid-storage-architecture
 ```
+
 ```bash
 % aws s3 ls s3://ssd-s3-hybrid-storage-architecture --recursive
 2026-04-16 14:15:56      12288 demo/test.bin
@@ -24,22 +29,30 @@ Default output format [None]: JSON
 2026-03-25 01:11:45          6 dir1/test4.md
 2026-03-24 23:55:31         34 test1.md
 ```
+
 ### Check go version
+
 ```bash
 % go version
 % go version go1.24.0 linux/amd64
 ```
+
 ### Compile main.go
+
 ```bash
 % go build -o myfs main.go
 % ls -l myfs
 ```
+
 ### Prepare mountpoint
+
 ```bash
 % mkdir -p mnt
 % mkdir -p cache_data
 ```
+
 ### Mount
+
 ```bash
 ./myfs \
   -bucket ssd-s3-hybrid-storage-architecture \
@@ -50,7 +63,6 @@ Default output format [None]: JSON
 ```
 
 ### Switch to another terminal
-
 
 ---
 
@@ -68,8 +80,6 @@ checking in the third terminal
 ```bash
 >>> f.close()
 ```
-
-
 
 ### Third Terminal
 
@@ -102,10 +112,7 @@ ls /tmp/myfs
 ```
 
 Unmount
+
 ```bash
 fusermount3 -u /tmp/myfs
 ```
-
-signin.aws.amazon.com
-RootUserEmail: <USER_EMAIL>
-PWD: <PWD>
